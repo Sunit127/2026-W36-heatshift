@@ -57,7 +57,7 @@ The live API check starts Uvicorn on `127.0.0.1:8000`, waits for `/healthz`, cre
 
 ## Validation, errors, and accessibility
 
-Inputs have explicit bounds and helpful errors. Results are announced through a live region, forms and controls have labels, keyboard focus is visible, colors are not the sole tier indicator, and layouts adapt down to small screens. Saved-data parsing fails closed to an empty list.
+Inputs have explicit bounds and helpful errors. Results are announced through a live region, forms and controls have labels, keyboard focus is visible, colors are not the sole tier indicator, and layouts adapt down to small screens. Saved-data parsing fails closed to an empty list, and JSON imports are rejected before reading when they exceed 1 MiB.
 
 ## Privacy and security
 

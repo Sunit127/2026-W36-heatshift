@@ -1,4 +1,9 @@
-import { buildPlan, nextQuarterHour, safeParsePlans } from './logic.js';
+import {
+  assertImportFileSize,
+  buildPlan,
+  nextQuarterHour,
+  safeParsePlans,
+} from './logic.js';
 
 const $ = (selector) => document.querySelector(selector);
 const form = $('#shift-form');
@@ -353,6 +358,7 @@ function wireUpActions() {
     const [file] = event.target.files || [];
     if (!file) return;
     try {
+      assertImportFileSize(file.size);
       const imported = safeParsePlans(await file.text());
       if (!imported.length) throw new Error('no valid plans');
       const existing = loadPlans();
@@ -364,8 +370,10 @@ function wireUpActions() {
       });
       persistPlans([...additions, ...existing].slice(0, 25));
       $('#save-status').textContent = 'Imported ' + additions.length + ' plan' + (additions.length === 1 ? '' : 's');
-    } catch {
-      $('#save-status').textContent = 'Import failed: choose a HeatShift JSON export';
+    } catch (error) {
+      $('#save-status').textContent = error instanceof RangeError
+        ? error.message
+        : 'Import failed: choose a HeatShift JSON export';
     } finally {
       event.target.value = '';
     }

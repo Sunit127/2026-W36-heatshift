@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {heatIndexC,buildPlan,nextQuarterHour,safeParsePlans} from '../logic.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {assertImportFileSize,buildPlan,heatIndexC,MAX_IMPORT_BYTES,nextQuarterHour,safeParsePlans} from '../logic.js';
 test('heat index returns air temperature below formula threshold',()=>assert.equal(heatIndexC(24,50),24));
 test('heat index rises in hot humid conditions',()=>assert.ok(heatIndexC(35,70)>45));
 test('heavy direct work with impermeable PPE escalates tier',()=>{const p=buildPlan({shiftName:'Test',startTime:'12:00',duration:4,temperature:38,humidity:60,intensity:'heavy',sun:'direct',ppe:'impermeable',acclimatized:false});assert.equal(p.tier,'severe');assert.ok(p.checklist.some(x=>x.includes('PPE')));});
@@ -60,4 +60,10 @@ test('quarter-hour defaults carry across hour and day boundaries', () => {
   assert.equal(nextQuarterHour(beforeHour).toISOString(), '2026-11-12T13:00:00.000Z');
   assert.equal(nextQuarterHour(beforeDay).toISOString(), '2026-11-13T00:00:00.000Z');
   assert.equal(beforeHour.toISOString(), '2026-11-12T12:59:00.000Z');
+});
+
+test('imports are byte-limited before file contents are read', () => {
+  assert.doesNotThrow(() => assertImportFileSize(MAX_IMPORT_BYTES));
+  assert.throws(() => assertImportFileSize(MAX_IMPORT_BYTES + 1), /1 MiB/);
+  assert.throws(() => assertImportFileSize(-1), /1 MiB/);
 });
