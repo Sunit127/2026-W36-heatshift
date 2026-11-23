@@ -297,7 +297,10 @@ function wireUpForm() {
       error.textContent = error.message;
       error.hidden = false;
       error.focus({ preventScroll: true });
-      error.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      error.scrollIntoView({
+        behavior: prefersReducedMotion.matches ? 'auto' : 'smooth',
+        block: 'center',
+      });
     }
   });
 
