@@ -7,4 +7,6 @@ trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 for _ in {1..20}; do curl -fsS "http://127.0.0.1:$PORT/" >/tmp/heatshift-index.html && break; sleep 0.1; done
 grep -q 'Plan a shift' /tmp/heatshift-index.html
 curl -fsS "http://127.0.0.1:$PORT/logic.js" | grep -q 'buildPlan'
+curl -fsS "http://127.0.0.1:$PORT/assets/icon-192.png" -o /tmp/heatshift-icon.png
+test -s /tmp/heatshift-icon.png
 echo "Smoke test passed on http://127.0.0.1:$PORT/"

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'heatshift-';
-const CACHE = `${CACHE_PREFIX}v6`;
+const CACHE = `${CACHE_PREFIX}v7`;
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,8 @@ const ASSETS = [
   './logic.js',
   './manifest.webmanifest',
   './assets/heatshift-bg.svg',
+  './assets/icon-192.png',
+  './assets/icon-512.png',
 ];
 
 const APP_ORIGIN = self.location.origin;

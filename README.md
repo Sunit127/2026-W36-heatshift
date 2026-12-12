@@ -25,7 +25,7 @@ npm run verify
 python3 -m http.server 8080
 ```
 
-Open `http://localhost:8080`. To test install/offline behavior, use a browser that supports service workers and PWA installation.
+Open `http://localhost:8080`. To test install/offline behavior, use a browser that supports service workers and PWA installation. The manifest includes 192 px and 512 px maskable PNG icons, a stable app identity, and an app-relative scope for consistent installed presentation.
 
 ## Build and tests
 
