@@ -584,6 +584,33 @@ main
 {
   margin-top:22px
 }
+.team-share-result
+{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  margin:18px 0 0;
+  padding:12px;
+  border:1px solid var(--line);
+  background:#f8f5ed;
+  font-size:.8rem
+}
+.team-share-result[hidden]
+{
+  display:none
+}
+.team-share-result span
+{
+  margin-right:auto;
+  overflow-wrap:anywhere
+}
+.team-share-result small
+{
+  display:block;
+  margin-top:3px;
+  color:var(--muted)
+}
 .saved-section
 {
   padding:70px 0

@@ -5,4 +5,7 @@ dist/
 *.log
 coverage/
 server/*.sqlite3
+server/*.sqlite3-*
+__pycache__/
+*.py[cod]
 .pytest_cache/

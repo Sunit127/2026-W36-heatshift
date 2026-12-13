@@ -8,10 +8,69 @@ import {
 const $ = (selector) => document.querySelector(selector);
 const form = $('#shift-form');
 const STORAGE_KEY = 'heatshift-plans-v1';
+const TEAM_SHARE_KEY = 'heatshift-active-team-share-v1';
 const API_BASE = globalThis.HEATSHIFT_API_BASE || '';
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const NETWORK_TIMEOUT_MS = 10_000;
 let currentPlan = null;
+let teamShare = null;
+
+function teamEndpoint() {
+  return `${API_BASE.replace(/\/$/, '')}/api/v1/plans`;
+}
+
+function showTeamShare(share) {
+  teamShare = share;
+  $('#team-share-token').textContent = share.token;
+  $('#team-share-expiry').textContent = share.expiresAt
+    ? `Expires ${new Date(share.expiresAt).toLocaleString()}`
+    : 'Expiry unavailable';
+  $('#team-share-result').hidden = false;
+
+  try {
+    sessionStorage.setItem(TEAM_SHARE_KEY, JSON.stringify(share));
+  } catch {
+    // The in-memory capability remains usable when tab storage is unavailable.
+  }
+}
+
+function clearTeamShare() {
+  teamShare = null;
+  $('#team-share-token').textContent = '';
+  $('#team-share-expiry').textContent = '';
+  $('#team-share-result').hidden = true;
+
+  try {
+    sessionStorage.removeItem(TEAM_SHARE_KEY);
+  } catch {
+    // Storage may be disabled; the in-memory capability was still cleared.
+  }
+}
+
+function restoreTeamShare() {
+  if (!API_BASE) {
+    clearTeamShare();
+    return;
+  }
+
+  try {
+    const share = JSON.parse(sessionStorage.getItem(TEAM_SHARE_KEY) || 'null');
+    if (
+      share
+      && typeof share.token === 'string'
+      && /^[A-Za-z0-9_-]{20,64}$/.test(share.token)
+      && typeof share.expiresAt === 'string'
+      && Date.parse(share.expiresAt) > Date.now()
+    ) {
+      showTeamShare(share);
+      return;
+    }
+  } catch {
+    // Invalid or unavailable tab storage is treated as no active share.
+  }
+
+  clearTeamShare();
+}
 
 async function fetchWithTimeout(input, init = {}) {
   const controller = new AbortController();
@@ -237,11 +296,20 @@ async function sharePlan() {
     return;
   }
 
+  if (teamShare && Date.parse(teamShare.expiresAt) <= Date.now()) {
+    clearTeamShare();
+  }
+
+  if (teamShare) {
+    $('#save-status').textContent = 'Delete the active team copy before sharing another plan';
+    return;
+  }
+
   const button = $('#share-plan');
   button.disabled = true;
 
   try {
-    const endpoint = `${API_BASE.replace(/\/$/, '')}/api/v1/plans`;
+    const endpoint = teamEndpoint();
     // Send only the backend's validated input contract. Derived display fields
     // (checklist, timeline, summary) stay local and are never trusted or stored.
     const {
@@ -277,7 +345,18 @@ async function sharePlan() {
     }
 
     const data = await response.json();
-    $('#save-status').textContent = `Shared for team: ${data.shareToken}`;
+    if (
+      !data
+      || typeof data.shareToken !== 'string'
+      || !/^[A-Za-z0-9_-]{20,64}$/.test(data.shareToken)
+      || typeof data.expiresAt !== 'string'
+      || !Number.isFinite(Date.parse(data.expiresAt))
+    ) {
+      throw new Error('Server returned an invalid share capability');
+    }
+
+    showTeamShare({ token: data.shareToken, expiresAt: data.expiresAt });
+    $('#save-status').textContent = 'Shared with team; copy or delete the capability below';
   } catch (error) {
     $('#save-status').textContent = 'Could not share; plan remains on this device';
   } finally {
@@ -343,6 +422,44 @@ function wireUpActions() {
   $('#print-plan').onclick = () => window.print();
 
   $('#share-plan').onclick = sharePlan;
+
+  $('#copy-team-plan-link').onclick = async () => {
+    if (!teamShare) {
+      return;
+    }
+
+    try {
+      const url = `${teamEndpoint()}/${encodeURIComponent(teamShare.token)}`;
+      await navigator.clipboard.writeText(url);
+      $('#save-status').textContent = 'Team retrieval URL copied';
+    } catch {
+      $('#save-status').textContent = 'Clipboard unavailable';
+    }
+  };
+
+  $('#delete-team-plan').onclick = async () => {
+    if (!teamShare) {
+      return;
+    }
+
+    const button = $('#delete-team-plan');
+    button.disabled = true;
+    try {
+      const url = `${teamEndpoint()}/${encodeURIComponent(teamShare.token)}`;
+      const response = await fetchWithTimeout(url, { method: 'DELETE' });
+      if (response.status !== 204 && response.status !== 404) {
+        throw new Error('Server rejected deletion');
+      }
+      clearTeamShare();
+      $('#save-status').textContent = response.status === 204
+        ? 'Team copy deleted'
+        : 'Team copy was already absent; local link cleared';
+    } catch {
+      $('#save-status').textContent = 'Could not delete the team copy';
+    } finally {
+      button.disabled = false;
+    }
+  };
 
   $('#export-data').onclick = () => {
     const blob = new Blob(
@@ -431,6 +548,7 @@ function bootstrap() {
   renderSavedPlans();
   wireUpForm();
   wireUpActions();
+  restoreTeamShare();
   wireUpInstallPrompt();
   registerServiceWorker();
 }

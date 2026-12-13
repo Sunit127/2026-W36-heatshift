@@ -11,6 +11,17 @@ test("optional sharing targets the validated API", () => {
   assert.doesNotMatch(app, /body: JSON\.stringify\(currentPlan\)/);
 });
 
+test('team shares remain recoverable and explicitly deletable', () => {
+  assert.match(index, /id="team-share-token"/);
+  assert.match(index, /id="copy-team-plan-link"/);
+  assert.match(index, /id="delete-team-plan"/);
+  assert.match(app, /sessionStorage\.setItem\(TEAM_SHARE_KEY/);
+  assert.match(app, /restoreTeamShare\(\)/);
+  assert.match(app, /method: ['"]DELETE['"]/);
+  assert.match(app, /response\.status !== 204 && response\.status !== 404/);
+  assert.match(app, /typeof data\.shareToken !== ['"]string['"]/);
+});
+
 test('frontend result and error states are keyboard reachable', () => {
   assert.match(index, /aria-describedby="form-error"/);
   assert.match(index, /id="form-error"[^>]*tabindex="-1"/);
