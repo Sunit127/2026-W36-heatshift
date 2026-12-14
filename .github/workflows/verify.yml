@@ -53,6 +53,7 @@ jobs:
           python -m compileall -q server
           python -m pytest server/tests -q
           python -m pip check
+          HEATSHIFT_PYTHON=python npm run e2e
 
       - name: Start API and exercise live contract
         env:

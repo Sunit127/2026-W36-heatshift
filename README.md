@@ -34,6 +34,7 @@ npm run check   # JavaScript syntax checks
 npm test        # Node unit tests for critical planning logic
 npm run build   # Copies deployable files to dist/
 npm run smoke   # Serves dist/ and checks the primary route and logic asset
+npm run e2e     # Exercises the frontend capability client against live FastAPI
 ```
 
 No configuration or credentials are required. `.env.example` documents the optional smoke-test port.
@@ -99,4 +100,4 @@ uvicorn server.app:app --host 127.0.0.1 --port 8000
 python3 -m pytest server/tests -q
 ```
 
-Set `window.HEATSHIFT_API_BASE` before loading the static client to enable the optional “Share with team” action. Without it, the app stays local. After sharing, the client validates the returned capability, exposes a copyable retrieval URL and delete control, and keeps the active token in tab-scoped `sessionStorage` so those controls survive a reload. A successful delete or closing the tab clears the local capability. The API exposes `GET /healthz`, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}`; requests are byte-limited (including streamed bodies), validated, rate-limited, CORS-scoped, and returned with security headers. Share tokens are bearer capabilities, so deploy behind HTTPS and treat them as sensitive.
+Set `window.HEATSHIFT_API_BASE` before loading the static client to enable the optional “Share with team” action. Without it, the app stays local. After sharing, the client validates that the returned capability is well formed and unexpired, exposes a copyable retrieval URL and delete control, and keeps the active token in tab-scoped `sessionStorage` so those controls survive a reload. A successful delete or closing the tab clears the local capability. `npm run e2e` starts a temporary API and verifies the same frontend module can create, retrieve, delete, and reconcile an already-absent share. The API exposes `GET /healthz`, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}`; requests are byte-limited (including streamed bodies), validated, rate-limited, CORS-scoped, and returned with security headers. Share tokens are bearer capabilities, so deploy behind HTTPS and treat them as sensitive.

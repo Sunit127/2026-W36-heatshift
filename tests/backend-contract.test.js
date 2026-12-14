@@ -1,25 +1,81 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
-const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
-test("optional sharing targets the validated API", () => {
-  assert.match(app, /HEATSHIFT_API_BASE/);
-  assert.match(app, /\/api\/v1\/plans/);
-  assert.match(app, /JSON\.stringify\(sharePayload\)/);
-  assert.match(app, /const sharePayload = \{/);
-  assert.doesNotMatch(app, /body: JSON\.stringify\(currentPlan\)/);
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import {
+  createTeamPlan,
+  deleteTeamPlan,
+  getTeamPlan,
+  teamPlanUrl,
+} from '../team-api.js';
+
+const app = await readFile(new URL('../app.js', import.meta.url), 'utf8');
+const index = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+
+test('team API sends only source observations and validates capabilities', async () => {
+  let request;
+  const capability = await createTeamPlan(
+    'https://example.test/',
+    {
+      shiftName: 'Roof crew',
+      startTime: '12:00',
+      duration: 4,
+      temperature: 34,
+      humidity: 68,
+      intensity: 'moderate',
+      sun: 'direct',
+      ppe: 'standard',
+      acclimatized: false,
+      summary: 'derived and private to the client',
+    },
+    async (url, init) => {
+      request = { url, init };
+      return new Response(JSON.stringify({
+        shareToken: 'valid_team_share_token_1234',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    },
+  );
+
+  assert.equal(request.url, 'https://example.test/api/v1/plans');
+  assert.equal(JSON.parse(request.init.body).summary, undefined);
+  assert.equal(capability.token, 'valid_team_share_token_1234');
+  assert.ok(request.init.signal instanceof AbortSignal);
 });
 
-test('team shares remain recoverable and explicitly deletable', () => {
+test('team API rejects already-expired capabilities', async () => {
+  await assert.rejects(
+    createTeamPlan('https://example.test', {}, async () => new Response(
+      JSON.stringify({
+        shareToken: 'valid_team_share_token_1234',
+        expiresAt: new Date(Date.now() - 1_000).toISOString(),
+      }),
+      { status: 201, headers: { 'Content-Type': 'application/json' } },
+    )),
+    /invalid share capability/,
+  );
+});
+
+test('team API reconciles retrieval and deletion 404 responses', async () => {
+  const token = 'valid_team_share_token_1234';
+  const missingFetch = async () => new Response(
+    JSON.stringify({ detail: 'Plan not found' }),
+    { status: 404, headers: { 'Content-Type': 'application/json' } },
+  );
+  assert.equal(await getTeamPlan('https://example.test', token, missingFetch), null);
+  assert.equal(await deleteTeamPlan('https://example.test', token, missingFetch), 404);
+  assert.equal(
+    teamPlanUrl('https://example.test/', token),
+    `https://example.test/api/v1/plans/${token}`,
+  );
+});
+
+test('team shares remain recoverable and explicitly deletable in the UI', () => {
   assert.match(index, /id="team-share-token"/);
   assert.match(index, /id="copy-team-plan-link"/);
   assert.match(index, /id="delete-team-plan"/);
   assert.match(app, /sessionStorage\.setItem\(TEAM_SHARE_KEY/);
   assert.match(app, /restoreTeamShare\(\)/);
-  assert.match(app, /method: ['"]DELETE['"]/);
-  assert.match(app, /response\.status !== 204 && response\.status !== 404/);
-  assert.match(app, /typeof data\.shareToken !== ['"]string['"]/);
+  assert.match(app, /deleteTeamPlan\(API_BASE, teamShare\.token\)/);
 });
 
 test('frontend result and error states are keyboard reachable', () => {
@@ -28,14 +84,6 @@ test('frontend result and error states are keyboard reachable', () => {
   assert.match(index, /id="result-title"[^>]*tabindex="-1"/);
   assert.ok(app.includes("$('#result-title').focus"));
   assert.ok(app.includes('error.focus'));
-});
-
-test('optional team requests have a bounded network timeout', () => {
-  assert.match(app, /function fetchWithTimeout\(input, init = \{\}/);
-  assert.match(app, /new AbortController\(\)/);
-  assert.match(app, /NETWORK_TIMEOUT_MS = 10_000/);
-  assert.match(app, /fetchWithTimeout\(endpoint, \{/);
-  assert.match(app, /clearTimeout\(timeoutId\)/);
 });
 
 test('import file size is checked before reading contents', () => {

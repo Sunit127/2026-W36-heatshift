@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check app.js && node --check logic.js && node --check sw.js",
+    "check": "node --check app.js && node --check logic.js && node --check team-api.js && node --check sw.js",
     "test": "node --test",
     "build": "node scripts/build.mjs",
     "smoke": "bash scripts/smoke.sh",
+    "e2e": "node scripts/team-api-e2e.mjs",
     "verify": "npm run check && npm test && npm run build && npm run smoke",
     "server": "uvicorn server.app:app --reload",
     "server-test": "python3 -m pytest server/tests -q"

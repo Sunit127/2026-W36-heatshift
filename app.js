@@ -4,6 +4,11 @@ import {
   nextQuarterHour,
   safeParsePlans,
 } from './logic.js';
+import {
+  createTeamPlan,
+  deleteTeamPlan,
+  teamPlanUrl,
+} from './team-api.js';
 
 const $ = (selector) => document.querySelector(selector);
 const form = $('#shift-form');
@@ -11,13 +16,8 @@ const STORAGE_KEY = 'heatshift-plans-v1';
 const TEAM_SHARE_KEY = 'heatshift-active-team-share-v1';
 const API_BASE = globalThis.HEATSHIFT_API_BASE || '';
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const NETWORK_TIMEOUT_MS = 10_000;
 let currentPlan = null;
 let teamShare = null;
-
-function teamEndpoint() {
-  return `${API_BASE.replace(/\/$/, '')}/api/v1/plans`;
-}
 
 function showTeamShare(share) {
   teamShare = share;
@@ -70,17 +70,6 @@ function restoreTeamShare() {
   }
 
   clearTeamShare();
-}
-
-async function fetchWithTimeout(input, init = {}) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
-
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeoutId);
-  }
 }
 
 function values() {
@@ -309,53 +298,9 @@ async function sharePlan() {
   button.disabled = true;
 
   try {
-    const endpoint = teamEndpoint();
-    // Send only the backend's validated input contract. Derived display fields
+    // The API module selects only source observations; derived display fields
     // (checklist, timeline, summary) stay local and are never trusted or stored.
-    const {
-      shiftName,
-      startTime,
-      duration,
-      temperature,
-      humidity,
-      intensity,
-      sun,
-      ppe,
-      acclimatized,
-    } = currentPlan;
-    const sharePayload = {
-      shiftName,
-      startTime,
-      duration,
-      temperature,
-      humidity,
-      intensity,
-      sun,
-      ppe,
-      acclimatized,
-    };
-    const response = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(sharePayload),
-    });
-
-    if (!response.ok) {
-      throw new Error('Server rejected the plan');
-    }
-
-    const data = await response.json();
-    if (
-      !data
-      || typeof data.shareToken !== 'string'
-      || !/^[A-Za-z0-9_-]{20,64}$/.test(data.shareToken)
-      || typeof data.expiresAt !== 'string'
-      || !Number.isFinite(Date.parse(data.expiresAt))
-    ) {
-      throw new Error('Server returned an invalid share capability');
-    }
-
-    showTeamShare({ token: data.shareToken, expiresAt: data.expiresAt });
+    showTeamShare(await createTeamPlan(API_BASE, currentPlan));
     $('#save-status').textContent = 'Shared with team; copy or delete the capability below';
   } catch (error) {
     $('#save-status').textContent = 'Could not share; plan remains on this device';
@@ -429,7 +374,7 @@ function wireUpActions() {
     }
 
     try {
-      const url = `${teamEndpoint()}/${encodeURIComponent(teamShare.token)}`;
+      const url = teamPlanUrl(API_BASE, teamShare.token);
       await navigator.clipboard.writeText(url);
       $('#save-status').textContent = 'Team retrieval URL copied';
     } catch {
@@ -445,13 +390,9 @@ function wireUpActions() {
     const button = $('#delete-team-plan');
     button.disabled = true;
     try {
-      const url = `${teamEndpoint()}/${encodeURIComponent(teamShare.token)}`;
-      const response = await fetchWithTimeout(url, { method: 'DELETE' });
-      if (response.status !== 204 && response.status !== 404) {
-        throw new Error('Server rejected deletion');
-      }
+      const status = await deleteTeamPlan(API_BASE, teamShare.token);
       clearTeamShare();
-      $('#save-status').textContent = response.status === 204
+      $('#save-status').textContent = status === 204
         ? 'Team copy deleted'
         : 'Team copy was already absent; local link cleared';
     } catch {
