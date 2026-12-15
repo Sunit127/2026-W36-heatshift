@@ -55,15 +55,14 @@ test('team capability remains manageable after a reload', async ({ page }) => {
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Load sample' }).click();
-  await page.getByRole('button', { name: 'Share with team (optional)' }).focus();
-  await page.keyboard.press('Enter');
+  await expect(page.locator('#result-title')).toBeFocused();
+  await page.getByRole('button', { name: 'Share with team (optional)' }).press('Enter');
   await expect(page.locator('#team-share-result')).toBeVisible();
 
   await page.reload();
   await expect(page.locator('#team-share-result')).toBeVisible();
   await expect(page.locator('#team-share-token')).toHaveText(token);
-  await page.getByRole('button', { name: 'Delete team copy' }).focus();
-  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Delete team copy' }).press('Enter');
   await expect(page.locator('#team-share-result')).toBeHidden();
 });
 
