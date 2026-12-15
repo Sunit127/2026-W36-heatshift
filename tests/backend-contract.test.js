@@ -83,7 +83,7 @@ test('frontend result and error states are keyboard reachable', () => {
   assert.match(index, /id="form-error"[^>]*tabindex="-1"/);
   assert.match(index, /id="result-title"[^>]*tabindex="-1"/);
   assert.ok(app.includes("$('#result-title').focus"));
-  assert.ok(app.includes('error.focus'));
+  assert.ok(app.includes('alert.focus'));
 });
 
 test('import file size is checked before reading contents', () => {

@@ -35,7 +35,12 @@ npm test        # Node unit tests for critical planning logic
 npm run build   # Copies deployable files to dist/
 npm run smoke   # Serves dist/ and checks the primary route and logic asset
 npm run e2e     # Exercises the frontend capability client against live FastAPI
+npm run test:browser # Runs rendered keyboard, WCAG, recovery, and responsive checks
 ```
+
+The browser suite uses Chromium and axe-core. Install its runtime once with
+`npx playwright install chromium`; CI installs the browser and its Linux system
+dependencies automatically.
 
 No configuration or credentials are required. `.env.example` documents the optional smoke-test port.
 
@@ -49,6 +54,8 @@ npm run check
 npm test
 npm run build
 npm run smoke
+npx playwright install chromium
+npm run test:browser
 python -m pip install --requirement server/requirements.txt
 PYTHONPATH=. python -m pytest server/tests -q
 npm audit --audit-level=high

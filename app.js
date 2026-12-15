@@ -132,7 +132,10 @@ function renderPlan(plan) {
     }),
   );
 
-  $('#timeline').replaceChildren(
+  const timeline = $('#timeline');
+  timeline.setAttribute('tabindex', '0');
+  timeline.setAttribute('aria-label', 'Suggested shift rhythm; scroll horizontally for every step');
+  timeline.replaceChildren(
     ...plan.timeline.map((step) => {
       const item = document.createElement('div');
       item.className = 'timeline-item';
@@ -312,16 +315,16 @@ async function sharePlan() {
 function wireUpForm() {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    const error = $('#form-error');
-    error.hidden = true;
+    const alert = $('#form-error');
+    alert.hidden = true;
 
     try {
       renderPlan(buildPlan(values()));
-    } catch (error) {
-      error.textContent = error.message;
-      error.hidden = false;
-      error.focus({ preventScroll: true });
-      error.scrollIntoView({
+    } catch (exception) {
+      alert.textContent = exception.message;
+      alert.hidden = false;
+      alert.focus({ preventScroll: true });
+      alert.scrollIntoView({
         behavior: prefersReducedMotion.matches ? 'auto' : 'smooth',
         block: 'center',
       });

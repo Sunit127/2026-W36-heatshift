@@ -4,6 +4,8 @@ dist/
 .DS_Store
 *.log
 coverage/
+playwright-report/
+test-results/
 server/*.sqlite3
 server/*.sqlite3-*
 __pycache__/

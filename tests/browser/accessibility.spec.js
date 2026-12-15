@@ -1,0 +1,85 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+
+async function expectNoWcagViolations(page) {
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+
+  expect(results.violations, JSON.stringify(results.violations, null, 2)).toEqual([]);
+}
+
+test('keyboard users reach errors and generated plans', async ({ page }) => {
+  await page.goto('/');
+
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to planner' })).toBeFocused();
+
+  await page.getByRole('button', { name: 'Build shift plan' }).click();
+  const error = page.getByRole('alert');
+  await expect(error).toBeFocused();
+  await expect(error).not.toBeEmpty();
+
+  await page.getByRole('button', { name: 'Load sample' }).click();
+  await expect(page.locator('#result-title')).toBeFocused();
+  await expect(page.locator('#result')).toBeVisible();
+});
+
+test('initial and generated states meet automated WCAG checks', async ({ page }) => {
+  await page.goto('/');
+  await expectNoWcagViolations(page);
+
+  await page.getByRole('button', { name: 'Load sample' }).click();
+  await expect(page.locator('#result')).toBeVisible();
+  await expectNoWcagViolations(page);
+});
+
+test('team capability remains manageable after a reload', async ({ page }) => {
+  const token = 'browser_test_token_1234567890';
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.HEATSHIFT_API_BASE = 'http://127.0.0.1:4173';
+  });
+  await page.route('**/api/v1/plans', async (route) => {
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ shareToken: token, expiresAt }),
+    });
+  });
+  await page.route(`**/api/v1/plans/${token}`, async (route) => {
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load sample' }).click();
+  await page.getByRole('button', { name: 'Share with team (optional)' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#team-share-result')).toBeVisible();
+
+  await page.reload();
+  await expect(page.locator('#team-share-result')).toBeVisible();
+  await expect(page.locator('#team-share-token')).toHaveText(token);
+  await page.getByRole('button', { name: 'Delete team copy' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#team-share-result')).toBeHidden();
+});
+
+test('narrow and reduced-motion layouts remain usable', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+
+  const sizes = await page.evaluate(() => ({
+    clientWidth: document.documentElement.clientWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    cardAnimation: getComputedStyle(document.querySelector('.hero-card')).animationName,
+    backgroundAnimation: getComputedStyle(document.body, '::before').animationName,
+  }));
+
+  expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.clientWidth);
+  expect(sizes.cardAnimation).toBe('none');
+  expect(sizes.backgroundAnimation).toBe('none');
+});

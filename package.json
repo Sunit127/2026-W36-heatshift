@@ -9,11 +9,16 @@
     "build": "node scripts/build.mjs",
     "smoke": "bash scripts/smoke.sh",
     "e2e": "node scripts/team-api-e2e.mjs",
+    "test:browser": "playwright test",
     "verify": "npm run check && npm test && npm run build && npm run smoke",
     "server": "uvicorn server.app:app --reload",
     "server-test": "python3 -m pytest server/tests -q"
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.0"
   }
 }

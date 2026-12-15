@@ -559,6 +559,11 @@ main
   overflow-x:auto;
   padding-bottom:8px
 }
+.timeline:focus-visible
+{
+  outline:3px solid var(--orange);
+  outline-offset:3px
+}
 .timeline-item
 {
   min-width:110px;
@@ -859,7 +864,12 @@ footer
 }
 @media(prefers-reduced-motion:reduce)
 {
-  *:where(::before,::after,::selection)
+  html
+  {
+    scroll-behavior:auto
+  }
+  *::before,
+  *::after
   {
     transition:none!important;
     animation:none!important;
