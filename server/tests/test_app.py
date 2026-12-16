@@ -8,7 +8,17 @@ os.environ["HEATSHIFT_DB_PATH"] = "/tmp/heatshift-test.sqlite3"
 os.environ["HEATSHIFT_CORS_ORIGINS"] = "http://localhost:8080"
 
 from fastapi.testclient import TestClient
-from server.app import BodyLimitMiddleware, DB_PATH, MAX_BODY_BYTES, app, hits
+from httpx import ASGITransport, AsyncClient
+from server.app import (
+    BodyLimitMiddleware,
+    DB_PATH,
+    MAX_BODY_BYTES,
+    app,
+    configured_trusted_proxies,
+    create_app,
+    hits,
+    resolve_client_address,
+)
 
 client = TestClient(app)
 
@@ -181,6 +191,84 @@ def test_health_and_preflight_do_not_consume_rate_limit(monkeypatch):
     assert preflight.status_code == 200
     assert client.get("/healthz").status_code == 200
     assert client.get("/healthz").status_code == 200
+
+
+def test_forwarded_client_addresses_require_a_trusted_proxy(monkeypatch):
+    """Untrusted peers cannot evade quotas by spoofing forwarding headers."""
+    monkeypatch.setenv(
+        "HEATSHIFT_TRUSTED_PROXIES",
+        "127.0.0.0/8, 2001:db8:ffff::/48",
+    )
+    trusted = configured_trusted_proxies()
+
+    assert resolve_client_address("198.51.100.9", "203.0.113.4", trusted) == (
+        "198.51.100.9"
+    )
+    assert resolve_client_address("127.0.0.1", "203.0.113.4", trusted) == (
+        "203.0.113.4"
+    )
+    assert resolve_client_address(
+        "127.0.0.1",
+        "203.0.113.4, 2001:db8:ffff::10",
+        trusted,
+    ) == "203.0.113.4"
+    assert resolve_client_address("::ffff:127.0.0.1", "203.0.113.5", trusted) == (
+        "203.0.113.5"
+    )
+
+    # Malformed and excessive chains fail closed to the socket peer.
+    assert resolve_client_address("127.0.0.1", "not-an-ip", trusted) == "127.0.0.1"
+    oversized_chain = ",".join("203.0.113.4" for _ in range(21))
+    assert resolve_client_address("127.0.0.1", oversized_chain, trusted) == (
+        "127.0.0.1"
+    )
+
+
+def test_invalid_trusted_proxy_configuration_is_rejected(monkeypatch):
+    monkeypatch.setenv("HEATSHIFT_TRUSTED_PROXIES", "127.0.0.1, not-a-network")
+    try:
+        configured_trusted_proxies()
+    except RuntimeError as error:
+        assert "not-a-network" in str(error)
+    else:
+        raise AssertionError("invalid trusted proxy entry was accepted")
+
+
+def test_rate_limit_separates_clients_behind_a_trusted_proxy(monkeypatch):
+    monkeypatch.setattr("server.app.RATE_LIMIT", 1)
+    monkeypatch.setenv("HEATSHIFT_TRUSTED_PROXIES", "127.0.0.0/8")
+    trusted = configured_trusted_proxies()
+    proxied_app = create_app(trusted)
+    hits.clear()
+
+    async def exercise_proxy():
+        transport = ASGITransport(
+            app=proxied_app,
+            client=("127.0.0.1", 50_000),
+        )
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as proxied_client:
+            first = await proxied_client.get(
+                "/not-found",
+                headers={"x-forwarded-for": "203.0.113.10"},
+            )
+            second = await proxied_client.get(
+                "/not-found",
+                headers={"x-forwarded-for": "203.0.113.11"},
+            )
+            repeated = await proxied_client.get(
+                "/not-found",
+                headers={"x-forwarded-for": "203.0.113.11"},
+            )
+            return first, second, repeated
+
+    first, second, repeated = asyncio.run(exercise_proxy())
+
+    assert first.status_code == 404
+    assert second.status_code == 404
+    assert repeated.status_code == 429
 
 
 def test_rejection_paths_keep_security_headers(monkeypatch):

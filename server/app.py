@@ -11,6 +11,14 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
+from ipaddress import (
+    IPv4Address,
+    IPv4Network,
+    IPv6Address,
+    IPv6Network,
+    ip_address,
+    ip_network,
+)
 from pathlib import Path
 from typing import Literal
 
@@ -25,6 +33,7 @@ logger = logging.getLogger(__name__)
 DB_PATH = Path(os.getenv("HEATSHIFT_DB_PATH", "server/heatshift.sqlite3"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
+
 def configured_rate_limit() -> int:
     """Parse a bounded request quota without crashing or disabling protection."""
     try:
@@ -38,9 +47,84 @@ RATE_LIMIT = configured_rate_limit()
 WINDOW_SECONDS = 60
 MAX_BODY_BYTES = 64 * 1024
 MAX_TRACKED_CLIENTS = 10_000
+MAX_FORWARDED_HOPS = 20
+MAX_FORWARDED_LENGTH = 2_048
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
 hits: dict[str, list[float]] = {}
 _last_rate_cleanup = 0.0
+
+
+def configured_trusted_proxies() -> tuple[IPv4Network | IPv6Network, ...]:
+    """Parse only explicitly trusted reverse-proxy addresses and networks."""
+    raw_value = os.getenv("HEATSHIFT_TRUSTED_PROXIES", "")
+    networks: list[IPv4Network | IPv6Network] = []
+    for raw_entry in raw_value.split(","):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ip_network(entry, strict=False))
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid HEATSHIFT_TRUSTED_PROXIES entry: {entry}"
+            ) from exc
+    return tuple(networks)
+
+
+TRUSTED_PROXIES = configured_trusted_proxies()
+
+
+def normalized_ip(value: str) -> IPv4Address | IPv6Address:
+    """Normalize IPv4-mapped addresses so proxy matching is deterministic."""
+    address = ip_address(value.strip())
+    if isinstance(address, IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped
+    return address
+
+
+def is_trusted_proxy(
+    address: IPv4Address | IPv6Address,
+    networks: tuple[IPv4Network | IPv6Network, ...],
+) -> bool:
+    return any(
+        address.version == network.version and address in network
+        for network in networks
+    )
+
+
+def resolve_client_address(
+    peer: str,
+    forwarded_for: str | None,
+    trusted_proxies: tuple[IPv4Network | IPv6Network, ...] = TRUSTED_PROXIES,
+) -> str:
+    """Use X-Forwarded-For only across an explicitly trusted proxy chain."""
+    try:
+        peer_address = normalized_ip(peer)
+    except ValueError:
+        return peer or "unknown"
+
+    if not forwarded_for or not is_trusted_proxy(peer_address, trusted_proxies):
+        return str(peer_address)
+
+    raw_chain = forwarded_for.split(",")
+    if (
+        len(forwarded_for) > MAX_FORWARDED_LENGTH
+        or len(raw_chain) > MAX_FORWARDED_HOPS
+    ):
+        return str(peer_address)
+
+    try:
+        chain = [normalized_ip(value) for value in raw_chain]
+    except ValueError:
+        return str(peer_address)
+
+    current = peer_address
+    for candidate in reversed(chain):
+        if not is_trusted_proxy(current, trusted_proxies):
+            break
+        current = candidate
+    return str(current)
+
 
 def prune_rate_limit_entries(now: float) -> None:
     """Bound in-memory rate-limit state even when clients rotate addresses."""
@@ -280,7 +364,9 @@ async def lifespan(_app: FastAPI):
             await cleanup_task
 
 
-def create_app():
+def create_app(
+    trusted_proxies: tuple[IPv4Network | IPv6Network, ...] = TRUSTED_PROXIES,
+):
     migrate()
     app = FastAPI(
         title="HeatShift team-sharing API",
@@ -342,7 +428,12 @@ def create_app():
         if should_limit:
             now = time.monotonic()
             prune_rate_limit_entries(now)
-            client_key = request.client.host if request.client else "unknown"
+            peer = request.client.host if request.client else "unknown"
+            client_key = resolve_client_address(
+                peer,
+                request.headers.get("x-forwarded-for"),
+                trusted_proxies,
+            )
             recent_calls = [
                 event
                 for event in hits.get(client_key, [])
