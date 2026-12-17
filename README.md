@@ -17,12 +17,12 @@ HeatShift has a dependency-free offline-first client and an optional FastAPI/SQL
 
 ## Run
 
-Requirements: Node.js 20+ and Python 3 for the optional local static server.
+Requirements: Node.js 20+. Python 3 is needed only for the optional team API.
 
 ```bash
 npm install
 npm run verify
-python3 -m http.server 8080
+npm run preview
 ```
 
 Open `http://localhost:8080`. To test install/offline behavior, use a browser that supports service workers and PWA installation. The manifest includes 192 px and 512 px maskable PNG icons, a stable app identity, and an app-relative scope for consistent installed presentation.
@@ -33,6 +33,7 @@ Open `http://localhost:8080`. To test install/offline behavior, use a browser th
 npm run check   # JavaScript syntax checks
 npm test        # Node unit tests for critical planning logic
 npm run build   # Copies deployable files to dist/
+npm run preview # Serves dist/ locally with the production security headers
 npm run smoke   # Serves dist/ and checks the primary route and logic asset
 npm run e2e     # Exercises the frontend capability client against live FastAPI
 npm run test:browser # Runs rendered keyboard, WCAG, recovery, and responsive checks
@@ -61,7 +62,31 @@ PYTHONPATH=. python -m pytest server/tests -q
 npm audit --audit-level=high
 ```
 
-The live API check starts Uvicorn on `127.0.0.1:8000`, waits for `/healthz`, creates a validated plan, and fetches it by its returned bearer token. The CI job is a guardrail, not a security guarantee; review deployment headers, CORS, rate-limit persistence, and SQLite access controls before production use.
+The live API check starts Uvicorn on `127.0.0.1:8000`, waits for `/healthz`, creates a validated plan, and fetches it by its returned bearer token. The CI job is a guardrail, not a security guarantee; review CORS, rate-limit persistence, and SQLite access controls before production use.
+
+## Static deployment security
+
+`npm run build` copies `_headers` into `dist/`. Static platforms that support
+the Netlify-style headers file can consume it directly; on other hosts,
+translate the same values into the host or reverse-proxy configuration. The
+policy denies framing, plugins, inline scripts/styles, ambient browser
+permissions, and off-origin connections. It also keeps unhashed application
+files revalidated so safety guidance and service-worker updates do not remain
+stale. CI parses the policy, checks the document for incompatible inline code,
+and runs the rendered browser suite with the built headers applied.
+
+The checked-in `connect-src 'self'` policy supports local-only use and an API
+reverse-proxied under the same origin. Set the API origin in `config.js`; its
+empty default keeps sharing disabled. If the optional API is hosted on a
+different origin, add only its exact HTTPS origin to `connect-src` and set the
+API CORS origin to the exact static-site origin. Do not add wildcards,
+`'unsafe-inline'`, or `'unsafe-eval'`. Deploy over HTTPS before relying on HSTS,
+and confirm the live response after every host change:
+
+```bash
+curl -sSI https://heatshift.example/ | grep -Ei \
+  'content-security-policy|strict-transport-security|x-content-type-options'
+```
 
 ## Validation, errors, and accessibility
 
@@ -107,4 +132,4 @@ uvicorn server.app:app --host 127.0.0.1 --port 8000
 python3 -m pytest server/tests -q
 ```
 
-Set `window.HEATSHIFT_API_BASE` before loading the static client to enable the optional “Share with team” action. Without it, the app stays local. After sharing, the client validates that the returned capability is well formed and unexpired, exposes a copyable retrieval URL and delete control, and keeps the active token in tab-scoped `sessionStorage` so those controls survive a reload. A successful delete or closing the tab clears the local capability. `npm run e2e` starts a temporary API and verifies the same frontend module can create, retrieve, delete, and reconcile an already-absent share. The API exposes `GET /healthz`, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}`; requests are byte-limited (including streamed bodies), validated, rate-limited, CORS-scoped, and returned with security headers. Share tokens are bearer capabilities, so deploy behind HTTPS and treat them as sensitive.
+Set `HEATSHIFT_API_BASE` in `config.js` to enable the optional “Share with team” action. Without it, the app stays local. After sharing, the client validates that the returned capability is well formed and unexpired, exposes a copyable retrieval URL and delete control, and keeps the active token in tab-scoped `sessionStorage` so those controls survive a reload. A successful delete or closing the tab clears the local capability. `npm run e2e` starts a temporary API and verifies the same frontend module can create, retrieve, delete, and reconcile an already-absent share. The API exposes `GET /healthz`, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}`; requests are byte-limited (including streamed bodies), validated, rate-limited, CORS-scoped, and returned with security headers. Share tokens are bearer capabilities, so deploy behind HTTPS and treat them as sensitive.
