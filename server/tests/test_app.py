@@ -14,6 +14,7 @@ from server.app import (
     DB_PATH,
     MAX_BODY_BYTES,
     app,
+    configured_cors_origins,
     configured_trusted_proxies,
     create_app,
     hits,
@@ -232,6 +233,30 @@ def test_invalid_trusted_proxy_configuration_is_rejected(monkeypatch):
         assert "not-a-network" in str(error)
     else:
         raise AssertionError("invalid trusted proxy entry was accepted")
+
+
+def test_cors_origins_must_be_exact_and_non_permissive():
+    assert configured_cors_origins(
+        "http://localhost:8080, https://team.example, http://localhost:8080"
+    ) == ["http://localhost:8080", "https://team.example"]
+    assert configured_cors_origins("") == []
+
+    invalid_origins = (
+        "*",
+        "null",
+        "https://team.example/",
+        "https://team.example/path",
+        "https://user:secret@team.example",
+        "javascript:alert(1)",
+        "https://team.example:99999",
+    )
+    for origin in invalid_origins:
+        try:
+            configured_cors_origins(origin)
+        except RuntimeError as error:
+            assert origin in str(error)
+        else:
+            raise AssertionError(f"invalid CORS origin was accepted: {origin}")
 
 
 def test_rate_limit_separates_clients_behind_a_trusted_proxy(monkeypatch):

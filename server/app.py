@@ -21,6 +21,7 @@ from ipaddress import (
 )
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -72,6 +73,40 @@ def configured_trusted_proxies() -> tuple[IPv4Network | IPv6Network, ...]:
 
 
 TRUSTED_PROXIES = configured_trusted_proxies()
+
+
+def configured_cors_origins(raw_value: str | None = None) -> list[str]:
+    """Accept only exact HTTP(S) origins; reject permissive CORS settings."""
+    if raw_value is None:
+        raw_value = os.getenv("HEATSHIFT_CORS_ORIGINS", "http://localhost:8080")
+
+    origins: list[str] = []
+    for raw_origin in raw_value.split(","):
+        origin = raw_origin.strip()
+        if not origin:
+            continue
+        try:
+            parsed = urlsplit(origin)
+            # Accessing port also validates malformed and out-of-range values.
+            parsed.port
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid HEATSHIFT_CORS_ORIGINS entry: {origin}") from exc
+
+        if (
+            origin in {"*", "null"}
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or origin != f"{parsed.scheme}://{parsed.netloc}"
+        ):
+            raise RuntimeError(f"Invalid HEATSHIFT_CORS_ORIGINS entry: {origin}")
+        if origin not in origins:
+            origins.append(origin)
+    return origins
 
 
 def normalized_ip(value: str) -> IPv4Address | IPv6Address:
@@ -376,8 +411,7 @@ def create_app(
         lifespan=lifespan,
     )
 
-    raw_origins = os.getenv("HEATSHIFT_CORS_ORIGINS", "http://localhost:8080")
-    origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    origins = configured_cors_origins()
     app.add_middleware(BodyLimitMiddleware, max_body_bytes=MAX_BODY_BYTES)
     app.add_middleware(
         CORSMiddleware,
