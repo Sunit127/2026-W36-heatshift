@@ -20,7 +20,7 @@ public network, and have the proxy replace—not append untrusted values to—th
 incoming forwarding header. The built-in limiter remains per-process; enforce a
 shared limit at the trusted edge before running multiple API processes.
 
-Endpoints: `GET /healthz`, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}` for explicit share deletion. Request bodies are capped at 64 KiB by received byte count, including streamed/chunked requests.
+Endpoints: `GET /healthz` for process liveness, `GET /readyz` for SQLite integrity/write readiness, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}` for explicit share deletion. Point load balancer readiness checks at `/readyz`; it runs SQLite's limited-error quick check and a rolled-back write probe. Request bodies are capped at 64 KiB by received byte count, including streamed/chunked requests.
 
 ## Backup and restore
 

@@ -2,7 +2,10 @@ import asyncio
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
+
+import pytest
 
 os.environ["HEATSHIFT_DB_PATH"] = "/tmp/heatshift-test.sqlite3"
 os.environ["HEATSHIFT_CORS_ORIGINS"] = "http://localhost:8080"
@@ -14,6 +17,7 @@ from server.app import (
     DB_PATH,
     MAX_BODY_BYTES,
     app,
+    check_database_readiness,
     configured_cors_origins,
     configured_trusted_proxies,
     create_app,
@@ -41,11 +45,60 @@ def test_health_and_headers():
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
+    ready = client.get("/readyz")
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready"}
+
     # API responses should carry hardening headers.
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["permissions-policy"] == "camera=(), geolocation=(), microphone=()"
     assert response.headers["x-permitted-cross-domain-policies"] == "none"
+
+
+def test_readiness_requires_writable_database():
+    connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    connection.execute(
+        "INSERT INTO schema_migrations(version,applied_at) VALUES(1, ?)",
+        (datetime.now(timezone.utc).isoformat(),),
+    )
+    connection.commit()
+    connection.execute("PRAGMA query_only=ON")
+
+    with pytest.raises(sqlite3.OperationalError):
+        check_database_readiness(connection)
+
+    connection.close()
+
+
+def test_readiness_failure_is_generic_and_keeps_liveness_available(monkeypatch):
+    @contextmanager
+    def readonly_database():
+        connection = sqlite3.connect(":memory:")
+        connection.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES(1, 'now')"
+        )
+        connection.commit()
+        connection.execute("PRAGMA query_only=ON")
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    monkeypatch.setattr("server.app.db", readonly_database)
+
+    assert client.get("/healthz").json() == {"status": "ok"}
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database not ready"}
 
 
 def test_sqlite_connections_use_contention_safe_pragmas():
@@ -192,6 +245,8 @@ def test_health_and_preflight_do_not_consume_rate_limit(monkeypatch):
     assert preflight.status_code == 200
     assert client.get("/healthz").status_code == 200
     assert client.get("/healthz").status_code == 200
+    assert client.get("/readyz").status_code == 200
+    assert client.get("/readyz").status_code == 200
 
 
 def test_forwarded_client_addresses_require_a_trusted_proxy(monkeypatch):

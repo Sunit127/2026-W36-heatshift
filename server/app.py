@@ -378,6 +378,24 @@ def cleanup_expired() -> None:
         purge_expired(connection)
 
 
+def check_database_readiness(connection: sqlite3.Connection) -> None:
+    """Verify structural health and write access without persisting probe data."""
+    result = connection.execute("PRAGMA quick_check(1)").fetchone()
+    if result is None or result[0] != "ok":
+        raise sqlite3.DatabaseError("SQLite quick_check failed")
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        updated = connection.execute(
+            "UPDATE schema_migrations SET applied_at=applied_at WHERE version=1"
+        )
+        if updated.rowcount != 1:
+            raise sqlite3.DatabaseError("Schema migration ledger is unavailable")
+    finally:
+        if connection.in_transaction:
+            connection.rollback()
+
+
 async def retention_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
@@ -457,8 +475,11 @@ def create_app(
                     headers=SECURITY_HEADERS,
                 )
 
-        # CORS preflights and liveness probes should not consume the write quota.
-        should_limit = request.method != "OPTIONS" and request.url.path != "/healthz"
+        # CORS preflights and operational probes should not consume the write quota.
+        should_limit = (
+            request.method != "OPTIONS"
+            and request.url.path not in {"/healthz", "/readyz"}
+        )
         if should_limit:
             now = time.monotonic()
             prune_rate_limit_entries(now)
@@ -490,10 +511,20 @@ def create_app(
 
     @app.get("/healthz")
     def healthz():
-        # DB health check: if the query fails, the route returns an error before reply.
-        with db() as c:
-            c.execute("SELECT 1")
+        # Liveness stays cheap and independent of a temporarily unavailable volume.
         return {"status": "ok"}
+
+    @app.get("/readyz")
+    def readyz():
+        try:
+            with db() as connection:
+                check_database_readiness(connection)
+        except sqlite3.Error:
+            return JSONResponse(
+                {"detail": "Database not ready"},
+                status_code=503,
+            )
+        return {"status": "ready"}
 
     @app.post("/api/v1/plans", status_code=201)
     def create_plan(plan: Plan):
