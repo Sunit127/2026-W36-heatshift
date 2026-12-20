@@ -24,15 +24,20 @@ Endpoints: `GET /healthz` for process liveness, `GET /readyz` for SQLite integri
 
 ## Backup and restore
 
-Retention cleanup runs in-process every hour by default and also during relevant requests. Monitor database size; multi-process deployments may run the idempotent cleanup in each worker. Back up the SQLite file while the service is stopped (or use SQLite’s online backup command), keep backups access-controlled, and test restores:
+Retention cleanup runs in-process every hour by default and also during relevant requests. Monitor database size; multi-process deployments may run the idempotent cleanup in each worker. The administration module uses SQLite's online backup API, validates integrity, schema, migration state, and stored JSON, writes through an atomic temporary file, refuses to overwrite an existing backup, and restricts new backup files to mode `0600`:
 
 ```bash
 mkdir -p backups
-sqlite3 server/heatshift.sqlite3 ".backup 'backups/heatshift.sqlite3'"
-sqlite3 backups/heatshift.sqlite3 "PRAGMA integrity_check;"
-# Restore only after stopping Uvicorn and preserving the current file.
-cp server/heatshift.sqlite3 server/heatshift.sqlite3.before-restore
-sqlite3 server/heatshift.sqlite3 ".restore 'backups/heatshift.sqlite3'"
+python3 -m server.db_admin verify
+python3 -m server.db_admin backup backups/heatshift-$(date -u +%Y%m%dT%H%M%SZ).sqlite3
 ```
 
-Backups contain bearer share capabilities and plan data. Encrypt them at rest, restrict file permissions, and delete them according to the same retention policy.
+Test restores on a non-production copy first. For an actual restore, stop Uvicorn, confirm that no process has the database open, and ensure a clean SQLite shutdown has removed `-wal`/`-shm` sidecars. The restore command requires an explicit acknowledgement, verifies the incoming backup, and retains a verified timestamped safety copy of the current database:
+
+```bash
+python3 -m server.db_admin restore backups/heatshift-20261220T120000Z.sqlite3 \
+  --confirm-service-stopped
+python3 -m server.db_admin verify
+```
+
+Use `--database /absolute/path/to/heatshift.sqlite3` when `HEATSHIFT_DB_PATH` is not set. Backups contain bearer share capabilities and plan data. Store them outside the web root, encrypt them at rest, restrict access, exclude paths and tokens from logs, and delete them according to the same retention policy. Replicate backups off-host and regularly prove that a restored copy reaches `/readyz`; a backup that has never been restored is not a recovery plan.

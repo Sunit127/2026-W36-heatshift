@@ -13,7 +13,10 @@
     "test:browser": "playwright test",
     "verify": "npm run check && npm test && npm run build && npm run smoke",
     "server": "uvicorn server.app:app --reload",
-    "server-test": "python3 -m pytest server/tests -q"
+    "server-test": "python3 -m pytest server/tests -q",
+    "db:verify": "python3 -m server.db_admin verify",
+    "db:backup": "python3 -m server.db_admin backup",
+    "db:restore": "python3 -m server.db_admin restore"
   },
   "engines": {
     "node": ">=20"
