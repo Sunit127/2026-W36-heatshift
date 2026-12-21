@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -8,7 +10,6 @@ import os
 import re
 import secrets
 import sqlite3
-import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from ipaddress import (
@@ -47,12 +48,10 @@ def configured_rate_limit() -> int:
 RATE_LIMIT = configured_rate_limit()
 WINDOW_SECONDS = 60
 MAX_BODY_BYTES = 64 * 1024
-MAX_TRACKED_CLIENTS = 10_000
+MAX_RATE_LIMIT_BUCKETS = 10_000
 MAX_FORWARDED_HOPS = 20
 MAX_FORWARDED_LENGTH = 2_048
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
-hits: dict[str, list[float]] = {}
-_last_rate_cleanup = 0.0
 
 
 def configured_trusted_proxies() -> tuple[IPv4Network | IPv6Network, ...]:
@@ -160,24 +159,6 @@ def resolve_client_address(
         current = candidate
     return str(current)
 
-
-def prune_rate_limit_entries(now: float) -> None:
-    """Bound in-memory rate-limit state even when clients rotate addresses."""
-    global _last_rate_cleanup
-    if now - _last_rate_cleanup < WINDOW_SECONDS and len(hits) <= MAX_TRACKED_CLIENTS:
-        return
-    _last_rate_cleanup = now
-    for key, events in list(hits.items()):
-        recent = [event for event in events if now - event < WINDOW_SECONDS]
-        if recent:
-            hits[key] = recent
-        else:
-            del hits[key]
-    if len(hits) > MAX_TRACKED_CLIENTS:
-        # Keep the newest keys if a burst creates more entries than the cap.
-        newest = sorted(hits.items(), key=lambda item: item[1][-1], reverse=True)
-        hits.clear()
-        hits.update(newest[:MAX_TRACKED_CLIENTS])
 
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -333,6 +314,8 @@ def purge_expired(connection: sqlite3.Connection) -> None:
 
 def migrate():
     with db() as c:
+        # Serialize schema inspection and upgrades across simultaneous workers.
+        c.execute("BEGIN IMMEDIATE")
         c.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations "
             "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
@@ -369,7 +352,106 @@ def migrate():
                 "UPDATE plans SET expires_at=? WHERE share_token=?",
                 (expiry_for(row["created_at"]), row["share_token"]),
             )
+
+        if (
+            c.execute("SELECT 1 FROM schema_migrations WHERE version=2").fetchone()
+            is None
+        ):
+            # Share short-lived quota state across API workers without storing
+            # plaintext client addresses.
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rate_limit_config ("
+                "id INTEGER PRIMARY KEY CHECK(id=1), salt BLOB NOT NULL)"
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO rate_limit_config(id,salt) VALUES(1,?)",
+                (secrets.token_bytes(32),),
+            )
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS rate_limit_buckets ("
+                "client_hash BLOB PRIMARY KEY, "
+                "window_start INTEGER NOT NULL, "
+                "request_count INTEGER NOT NULL CHECK(request_count > 0))"
+            )
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS rate_limit_window_idx "
+                "ON rate_limit_buckets(window_start)"
+            )
+            c.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES(2, ?)",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
         purge_expired(c)
+
+
+def check_rate_limit(
+    connection: sqlite3.Connection,
+    client_key: str,
+    *,
+    now: int | None = None,
+    limit: int | None = None,
+) -> tuple[bool, int]:
+    """Atomically consume one shared fixed-window quota slot."""
+    if now is None:
+        now = int(datetime.now(timezone.utc).timestamp())
+    if limit is None:
+        limit = RATE_LIMIT
+    window_start = now - (now % WINDOW_SECONDS)
+    retry_after = max(1, window_start + WINDOW_SECONDS - now)
+
+    salt_row = connection.execute(
+        "SELECT salt FROM rate_limit_config WHERE id=1"
+    ).fetchone()
+    if salt_row is None:
+        raise sqlite3.DatabaseError("Rate-limit configuration is unavailable")
+    client_hash = hmac.new(
+        salt_row[0],
+        client_key.encode("utf-8", errors="replace"),
+        hashlib.sha256,
+    ).digest()
+
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        connection.execute(
+            "DELETE FROM rate_limit_buckets WHERE window_start < ?",
+            (window_start,),
+        )
+        row = connection.execute(
+            "SELECT window_start,request_count FROM rate_limit_buckets "
+            "WHERE client_hash=?",
+            (client_hash,),
+        ).fetchone()
+        if row is None:
+            bucket_count = connection.execute(
+                "SELECT COUNT(*) FROM rate_limit_buckets"
+            ).fetchone()[0]
+            if bucket_count >= MAX_RATE_LIMIT_BUCKETS:
+                connection.rollback()
+                return True, retry_after
+            request_count = 1
+            connection.execute(
+                "INSERT INTO rate_limit_buckets"
+                "(client_hash,window_start,request_count) VALUES(?,?,?)",
+                (client_hash, window_start, request_count),
+            )
+        elif row["window_start"] != window_start:
+            request_count = 1
+            connection.execute(
+                "UPDATE rate_limit_buckets SET window_start=?,request_count=1 "
+                "WHERE client_hash=?",
+                (window_start, client_hash),
+            )
+        else:
+            request_count = min(row["request_count"] + 1, limit + 1)
+            connection.execute(
+                "UPDATE rate_limit_buckets SET request_count=? WHERE client_hash=?",
+                (request_count, client_hash),
+            )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    return request_count > limit, retry_after
 
 
 def cleanup_expired() -> None:
@@ -386,8 +468,13 @@ def check_database_readiness(connection: sqlite3.Connection) -> None:
 
     try:
         connection.execute("BEGIN IMMEDIATE")
+        salt = connection.execute(
+            "SELECT salt FROM rate_limit_config WHERE id=1"
+        ).fetchone()
+        if salt is None or len(salt[0]) != 32:
+            raise sqlite3.DatabaseError("Rate-limit configuration is unavailable")
         updated = connection.execute(
-            "UPDATE schema_migrations SET applied_at=applied_at WHERE version=1"
+            "UPDATE schema_migrations SET applied_at=applied_at WHERE version=2"
         )
         if updated.rowcount != 1:
             raise sqlite3.DatabaseError("Schema migration ledger is unavailable")
@@ -481,29 +568,30 @@ def create_app(
             and request.url.path not in {"/healthz", "/readyz"}
         )
         if should_limit:
-            now = time.monotonic()
-            prune_rate_limit_entries(now)
             peer = request.client.host if request.client else "unknown"
             client_key = resolve_client_address(
                 peer,
                 request.headers.get("x-forwarded-for"),
                 trusted_proxies,
             )
-            recent_calls = [
-                event
-                for event in hits.get(client_key, [])
-                if now - event < WINDOW_SECONDS
-            ]
-            if len(recent_calls) >= RATE_LIMIT:
-                # Per-client in-memory rate limiting to reduce burst abuse.
+            try:
+                with db() as connection:
+                    limited, retry_after = check_rate_limit(connection, client_key)
+            except sqlite3.Error:
+                return JSONResponse(
+                    {"detail": "Service temporarily unavailable"},
+                    status_code=503,
+                    headers=SECURITY_HEADERS,
+                )
+            if limited:
                 return JSONResponse(
                     {"detail": "Rate limit exceeded"},
                     status_code=429,
-                    headers={**SECURITY_HEADERS, "Retry-After": "60"},
+                    headers={
+                        **SECURITY_HEADERS,
+                        "Retry-After": str(retry_after),
+                    },
                 )
-
-            recent_calls.append(now)
-            hits[client_key] = recent_calls
 
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)

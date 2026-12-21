@@ -62,7 +62,7 @@ PYTHONPATH=. python -m pytest server/tests -q
 npm audit --audit-level=high
 ```
 
-The live API check starts Uvicorn on `127.0.0.1:8000`, waits for `/readyz`, creates a validated plan, and fetches it by its returned bearer token. The CI job is a guardrail, not a security guarantee; review CORS, rate-limit persistence, and SQLite access controls before production use.
+The live API check starts Uvicorn on `127.0.0.1:8000`, waits for `/readyz`, creates a validated plan, and fetches it by its returned bearer token. The CI job is a guardrail, not a security guarantee; review CORS, trusted-edge abuse controls, and SQLite access controls before production use.
 
 ## Static deployment security
 

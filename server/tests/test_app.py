@@ -18,10 +18,10 @@ from server.app import (
     MAX_BODY_BYTES,
     app,
     check_database_readiness,
+    check_rate_limit,
     configured_cors_origins,
     configured_trusted_proxies,
     create_app,
-    hits,
     resolve_client_address,
 )
 
@@ -233,7 +233,8 @@ def test_expired_share_is_not_retrievable():
 def test_health_and_preflight_do_not_consume_rate_limit(monkeypatch):
     """Operational probes stay available when the API quota is exhausted."""
     monkeypatch.setattr("server.app.RATE_LIMIT", 1)
-    hits.clear()
+    with sqlite3.connect(DB_PATH) as connection:
+        connection.execute("DELETE FROM rate_limit_buckets")
 
     preflight = client.options(
         "/api/v1/plans",
@@ -319,7 +320,8 @@ def test_rate_limit_separates_clients_behind_a_trusted_proxy(monkeypatch):
     monkeypatch.setenv("HEATSHIFT_TRUSTED_PROXIES", "127.0.0.0/8")
     trusted = configured_trusted_proxies()
     proxied_app = create_app(trusted)
-    hits.clear()
+    with sqlite3.connect(DB_PATH) as connection:
+        connection.execute("DELETE FROM rate_limit_buckets")
 
     async def exercise_proxy():
         transport = ASGITransport(
@@ -366,7 +368,8 @@ def test_rejection_paths_keep_security_headers(monkeypatch):
     assert unsupported.headers["x-frame-options"] == "DENY"
 
     monkeypatch.setattr("server.app.RATE_LIMIT", 1)
-    hits.clear()
+    with sqlite3.connect(DB_PATH) as connection:
+        connection.execute("DELETE FROM rate_limit_buckets")
     assert client.get("/not-found").status_code == 404
     limited = client.get("/not-found")
     assert limited.status_code == 429
@@ -400,23 +403,59 @@ def test_migrate_adopts_legacy_database_without_migration_ledger(monkeypatch, tm
             "SELECT expires_at FROM plans WHERE share_token='legacy-token'"
         ).fetchone()[0]
 
-def test_rate_limit_state_is_pruned_and_bounded(monkeypatch):
+def test_rate_limit_is_shared_and_discards_plaintext_addresses(monkeypatch, tmp_path):
     import server.app as module
 
-    hits.clear()
-    monkeypatch.setattr(module, "_last_rate_cleanup", 0.0)
-    monkeypatch.setattr(module, "MAX_TRACKED_CLIENTS", 2)
-    hits.update({
-        "stale-a": [0.0],
-        "stale-b": [0.0],
-        "fresh-a": [100.0],
-        "fresh-b": [101.0],
-        "fresh-c": [102.0],
-    })
-    module.prune_rate_limit_entries(120.0)
+    shared_db = tmp_path / "shared-rate-limit.sqlite3"
+    monkeypatch.setattr(module, "DB_PATH", shared_db)
+    module.migrate()
 
-    assert set(hits) == {"fresh-a", "fresh-b"} or set(hits) == {"fresh-b", "fresh-c"}
-    assert len(hits) == 2
+    with module.db() as first_worker:
+        assert check_rate_limit(
+            first_worker,
+            "203.0.113.25",
+            now=1_800_000_000,
+            limit=1,
+        ) == (False, 60)
+
+    with module.db() as second_worker:
+        assert check_rate_limit(
+            second_worker,
+            "203.0.113.25",
+            now=1_800_000_001,
+            limit=1,
+        ) == (True, 59)
+        stored = second_worker.execute(
+            "SELECT client_hash FROM rate_limit_buckets"
+        ).fetchone()[0]
+
+    assert b"203.0.113.25" not in stored
+
+
+def test_rate_limit_prunes_old_windows_and_bounds_new_clients(monkeypatch, tmp_path):
+    import server.app as module
+
+    shared_db = tmp_path / "bounded-rate-limit.sqlite3"
+    monkeypatch.setattr(module, "DB_PATH", shared_db)
+    monkeypatch.setattr(module, "MAX_RATE_LIMIT_BUCKETS", 1)
+    module.migrate()
+
+    with module.db() as connection:
+        assert check_rate_limit(
+            connection,
+            "203.0.113.1",
+            now=1_800_000_000,
+        )[0] is False
+        assert check_rate_limit(
+            connection,
+            "203.0.113.2",
+            now=1_800_000_001,
+        )[0] is True
+        assert check_rate_limit(
+            connection,
+            "203.0.113.2",
+            now=1_800_000_060,
+        )[0] is False
 
 
 def test_idle_retention_cleanup_removes_expired_shares(monkeypatch):

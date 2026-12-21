@@ -14,6 +14,10 @@ REQUIRED_COLUMNS = {
     "plans": {"share_token", "payload", "created_at", "expires_at"},
     "schema_migrations": {"version", "applied_at"},
 }
+RATE_LIMIT_COLUMNS = {
+    "rate_limit_config": {"id", "salt"},
+    "rate_limit_buckets": {"client_hash", "window_start", "request_count"},
+}
 
 
 class DatabaseAdminError(RuntimeError):
@@ -59,11 +63,34 @@ def verify_database(path: Path) -> dict[str, int]:
                         f"Table {table} is missing required columns: {missing}"
                     )
 
-            migration = connection.execute(
+            migration_one = connection.execute(
                 "SELECT 1 FROM schema_migrations WHERE version=1"
             ).fetchone()
-            if migration is None:
+            if migration_one is None:
                 raise DatabaseAdminError("Required schema migration 1 is missing")
+
+            migration_two = connection.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=2"
+            ).fetchone()
+            if migration_two is not None:
+                for table, required_columns in RATE_LIMIT_COLUMNS.items():
+                    if table not in tables:
+                        raise DatabaseAdminError(f"Missing required table: {table}")
+                    columns = {
+                        row[1]
+                        for row in connection.execute(f"PRAGMA table_info({table})")
+                    }
+                    missing_columns = required_columns - columns
+                    if missing_columns:
+                        missing = ", ".join(sorted(missing_columns))
+                        raise DatabaseAdminError(
+                            f"Table {table} is missing required columns: {missing}"
+                        )
+                salt = connection.execute(
+                    "SELECT salt FROM rate_limit_config WHERE id=1"
+                ).fetchone()
+                if salt is None or len(salt[0]) != 32:
+                    raise DatabaseAdminError("Rate-limit configuration is invalid")
 
             plan_count = 0
             for (payload,) in connection.execute("SELECT payload FROM plans"):
@@ -108,6 +135,15 @@ def _copy_database(source: Path, destination: Path) -> None:
         with _connect_read_only(source) as source_connection:
             with sqlite3.connect(temporary) as destination_connection:
                 source_connection.backup(destination_connection)
+                # Quota buckets are operational ephemera and may represent
+                # pseudonymous client activity; never extend their lifetime in
+                # a backup or restored database.
+                has_rate_buckets = destination_connection.execute(
+                    "SELECT 1 FROM sqlite_schema "
+                    "WHERE type='table' AND name='rate_limit_buckets'"
+                ).fetchone()
+                if has_rate_buckets is not None:
+                    destination_connection.execute("DELETE FROM rate_limit_buckets")
         os.chmod(temporary, 0o600)
         verify_database(temporary)
         os.replace(temporary, destination)
