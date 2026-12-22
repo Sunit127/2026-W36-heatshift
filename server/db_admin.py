@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REQUIRED_COLUMNS = {
@@ -18,6 +19,7 @@ RATE_LIMIT_COLUMNS = {
     "rate_limit_config": {"id", "salt"},
     "rate_limit_buckets": {"client_hash", "window_start", "request_count"},
 }
+BACKUP_NAME_RE = re.compile(r"^heatshift-(\d{8}T\d{6}Z)\.sqlite3$")
 
 
 class DatabaseAdminError(RuntimeError):
@@ -222,13 +224,97 @@ def restore_database(
     return details, safety_copy
 
 
+def prune_backups(
+    directory: Path,
+    *,
+    retention_days: int,
+    keep: int = 3,
+    apply: bool = False,
+    now: datetime | None = None,
+) -> dict[str, list[str]]:
+    """Select or remove old managed backups while preserving verified copies."""
+    if not 1 <= retention_days <= 3_650:
+        raise DatabaseAdminError("Retention days must be between 1 and 3650")
+    if not 1 <= keep <= 100:
+        raise DatabaseAdminError("Keep count must be between 1 and 100")
+    if directory.is_symlink():
+        raise DatabaseAdminError("Backup directory must not be a symlink")
+
+    directory = directory.resolve()
+    if not directory.is_dir():
+        raise DatabaseAdminError(f"Backup directory does not exist: {directory}")
+
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise DatabaseAdminError("Current time must include a timezone")
+    current_time = current_time.astimezone(timezone.utc)
+
+    backups: list[tuple[datetime, Path, os.stat_result]] = []
+    for path in directory.iterdir():
+        match = BACKUP_NAME_RE.fullmatch(path.name)
+        if match is None:
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise DatabaseAdminError(
+                f"Managed backup path is not a regular file: {path.name}"
+            )
+        try:
+            timestamp = datetime.strptime(
+                match.group(1),
+                "%Y%m%dT%H%M%SZ",
+            ).replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise DatabaseAdminError(
+                f"Invalid managed backup timestamp: {path.name}"
+            ) from exc
+        if timestamp > current_time + timedelta(minutes=5):
+            raise DatabaseAdminError(
+                f"Managed backup has a future timestamp: {path.name}"
+            )
+        backups.append((timestamp, path, path.stat(follow_symlinks=False)))
+
+    backups.sort(key=lambda item: item[0], reverse=True)
+    retained = backups[:keep]
+    # Never remove an older recovery point until the protected recent set is
+    # known to contain structurally valid, readable backups.
+    for _, path, _ in retained:
+        verify_database(path)
+
+    cutoff = current_time - timedelta(days=retention_days)
+    candidates = [item for item in backups[keep:] if item[0] < cutoff]
+    if apply and candidates:
+        directory_fd = os.open(directory, os.O_RDONLY)
+        try:
+            for _, path, original_stat in candidates:
+                current_stat = path.stat(follow_symlinks=False)
+                if (
+                    path.is_symlink()
+                    or current_stat.st_dev != original_stat.st_dev
+                    or current_stat.st_ino != original_stat.st_ino
+                ):
+                    raise DatabaseAdminError(
+                        f"Managed backup changed during pruning: {path.name}"
+                    )
+                os.unlink(path.name, dir_fd=directory_fd)
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+    return {
+        "candidates": [path.name for _, path, _ in candidates],
+        "retained": [path.name for _, path, _ in backups if path.exists()],
+    }
+
+
 def _default_database() -> Path:
     return Path(os.getenv("HEATSHIFT_DB_PATH", "server/heatshift.sqlite3"))
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify, back up, or restore the HeatShift SQLite database."
+        description=(
+            "Verify, back up, restore, or prune HeatShift SQLite backups."
+        )
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -247,6 +333,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="confirm Uvicorn is stopped and no process has the database open",
     )
+
+    prune = subparsers.add_parser(
+        "prune",
+        help="dry-run or apply retention to timestamped managed backups",
+    )
+    prune.add_argument("directory", type=Path)
+    prune.add_argument("--retention-days", type=int, required=True)
+    prune.add_argument("--keep", type=int, default=3)
+    prune.add_argument(
+        "--apply",
+        action="store_true",
+        help="delete selected backups; without this flag only report them",
+    )
     return parser
 
 
@@ -258,7 +357,7 @@ def main() -> int:
     elif args.command == "backup":
         details = backup_database(args.database, args.destination)
         print(f"Backed up {details['plans']} plan(s) to {args.destination}")
-    else:
+    elif args.command == "restore":
         details, safety_copy = restore_database(
             args.backup,
             args.database,
@@ -268,6 +367,17 @@ def main() -> int:
             f"Restored {details['plans']} plan(s) to {args.database}; "
             f"previous database saved at {safety_copy}"
         )
+    else:
+        result = prune_backups(
+            args.directory,
+            retention_days=args.retention_days,
+            keep=args.keep,
+            apply=args.apply,
+        )
+        mode = "Deleted" if args.apply else "Would delete"
+        candidates = ", ".join(result["candidates"]) or "none"
+        print(f"{mode}: {candidates}")
+        print(f"Retained {len(result['retained'])} managed backup(s)")
     return 0
 
 

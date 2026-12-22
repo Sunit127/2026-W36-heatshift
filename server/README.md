@@ -38,6 +38,22 @@ python3 -m server.db_admin verify
 python3 -m server.db_admin backup backups/heatshift-$(date -u +%Y%m%dT%H%M%SZ).sqlite3
 ```
 
+Enforce backup retention separately from application-data expiry. The prune
+command recognizes only the exact timestamped names above, verifies the newest
+protected copies before selecting older ones, preserves at least `--keep`
+copies, rejects symlinks and suspicious future timestamps, and is a dry run
+unless `--apply` is present:
+
+```bash
+python3 -m server.db_admin prune backups --retention-days 35 --keep 3
+python3 -m server.db_admin prune backups --retention-days 35 --keep 3 --apply
+```
+
+Schedule the apply form only after reviewing a dry run and monitoring its exit
+status. The command ignores unrelated filenames and does not manage off-host
+replicas; apply equivalent retention to encrypted replicas through the storage
+provider. Keep at least one independently tested off-host recovery point.
+
 Test restores on a non-production copy first. For an actual restore, stop Uvicorn, confirm that no process has the database open, and ensure a clean SQLite shutdown has removed `-wal`/`-shm` sidecars. The restore command requires an explicit acknowledgement, verifies the incoming backup, and retains a verified timestamped safety copy of the current database:
 
 ```bash

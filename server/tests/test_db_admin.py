@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from server.db_admin import (
     DatabaseAdminError,
     backup_database,
+    prune_backups,
     restore_database,
     verify_database,
 )
@@ -140,3 +142,70 @@ def test_restore_refuses_database_with_sidecars(tmp_path: Path) -> None:
 
     with pytest.raises(DatabaseAdminError, match="sidecars exist"):
         restore_database(backup, database, service_stopped=True)
+
+
+def test_prune_backups_is_dry_run_first_and_preserves_verified_minimum(
+    tmp_path: Path,
+) -> None:
+    names = [
+        "heatshift-20260901T000000Z.sqlite3",
+        "heatshift-20261001T000000Z.sqlite3",
+        "heatshift-20261220T000000Z.sqlite3",
+        "heatshift-20261221T000000Z.sqlite3",
+    ]
+    for name in names:
+        create_database(tmp_path / name, name)
+    unrelated = tmp_path / "manual-copy.sqlite3"
+    create_database(unrelated, "Manual")
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+
+    preview = prune_backups(
+        tmp_path,
+        retention_days=30,
+        keep=2,
+        now=now,
+    )
+    assert preview["candidates"] == list(reversed(names[:2]))
+    assert all((tmp_path / name).exists() for name in names)
+
+    applied = prune_backups(
+        tmp_path,
+        retention_days=30,
+        keep=2,
+        apply=True,
+        now=now,
+    )
+    assert applied["candidates"] == list(reversed(names[:2]))
+    assert not any((tmp_path / name).exists() for name in names[:2])
+    assert all((tmp_path / name).exists() for name in names[2:])
+    assert unrelated.exists()
+
+
+def test_prune_backups_rejects_unsafe_or_unverified_managed_paths(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    future = tmp_path / "heatshift-20270101T000000Z.sqlite3"
+    create_database(future, "Future")
+    with pytest.raises(DatabaseAdminError, match="future timestamp"):
+        prune_backups(tmp_path, retention_days=30, now=now)
+    future.unlink()
+
+    invalid_date = tmp_path / "heatshift-20261340T000000Z.sqlite3"
+    invalid_date.write_text("not reached", encoding="utf-8")
+    with pytest.raises(DatabaseAdminError, match="Invalid managed backup timestamp"):
+        prune_backups(tmp_path, retention_days=30, now=now)
+    invalid_date.unlink()
+
+    invalid = tmp_path / "heatshift-20261221T000000Z.sqlite3"
+    invalid.write_text("not sqlite", encoding="utf-8")
+    with pytest.raises(DatabaseAdminError, match="Could not verify SQLite database"):
+        prune_backups(tmp_path, retention_days=30, now=now)
+    invalid.unlink()
+
+    target = tmp_path / "target.sqlite3"
+    create_database(target, "Target")
+    symlink = tmp_path / "heatshift-20261220T000000Z.sqlite3"
+    symlink.symlink_to(target)
+    with pytest.raises(DatabaseAdminError, match="not a regular file"):
+        prune_backups(tmp_path, retention_days=30, now=now)
