@@ -135,3 +135,8 @@ python3 -m pytest server/tests -q
 Set `HEATSHIFT_API_BASE` in `config.js` to enable the optional “Share with team” action. Without it, the app stays local. After sharing, the client validates that the returned capability is well formed and unexpired, exposes a copyable retrieval URL and delete control, and keeps the active token in tab-scoped `sessionStorage` so those controls survive a reload. A successful delete or closing the tab clears the local capability. `npm run e2e` starts a temporary API and verifies the same frontend module can create, retrieve, delete, and reconcile an already-absent share. The API exposes `GET /healthz` for liveness, `GET /readyz` for SQLite integrity/write readiness, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}`; requests are byte-limited (including streamed bodies), validated, rate-limited, CORS-scoped, and returned with security headers. Share tokens are bearer capabilities, so deploy behind HTTPS and treat them as sensitive.
 
 The [server operations guide](server/README.md#backup-and-restore) documents verified online backups and guarded restores. Backups contain plan data and bearer capabilities; keep them outside the web root on encrypted, access-controlled storage and regularly test recovery on a non-production copy.
+
+Before routing production traffic, run the
+[deployment check](server/README.md#deployment-check) against the public static
+and API URLs. It verifies the live CDN/header/CSP/cache/CORS/readiness contract;
+passing local tests alone cannot prove that a hosting platform preserved it.

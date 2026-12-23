@@ -17,7 +17,8 @@
     "db:verify": "python3 -m server.db_admin verify",
     "db:backup": "python3 -m server.db_admin backup",
     "db:restore": "python3 -m server.db_admin restore",
-    "db:prune": "python3 -m server.db_admin prune"
+    "db:prune": "python3 -m server.db_admin prune",
+    "deploy:check": "python3 -m server.deployment_check"
   },
   "engines": {
     "node": ">=20"
