@@ -64,6 +64,15 @@ npm audit --audit-level=high
 
 The live API check starts Uvicorn on `127.0.0.1:8000`, waits for `/readyz`, creates a validated plan, and fetches it by its returned bearer token. The CI job is a guardrail, not a security guarantee; review CORS, trusted-edge abuse controls, and SQLite access controls before production use.
 
+## Offline verification
+
+Run `npx playwright install chromium` and `npm run test:browser`. The offline
+tests install the real worker, seed an unrelated cache, disconnect Chromium,
+reload and run the sample. They also check that a query variant cannot replace
+the offline configuration. Serve the shell at stable public URLs. Redirects,
+private or no-store responses, and failed downloads prevent a new installation.
+Use a dedicated origin for each app because scripts on one origin share storage.
+
 ## Static deployment security
 
 `npm run build` copies `_headers` into `dist/`. Static platforms that support
