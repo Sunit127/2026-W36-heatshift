@@ -56,6 +56,48 @@ def test_health_and_headers():
     assert response.headers["x-permitted-cross-domain-policies"] == "none"
 
 
+@pytest.mark.parametrize("damage", [
+    "DROP TABLE plans",
+    "DROP TABLE rate_limit_buckets",
+    "ALTER TABLE plans RENAME COLUMN payload TO obsolete",
+    "DELETE FROM schema_migrations WHERE version=1",
+    "CREATE TRIGGER skip_write BEFORE INSERT ON plans BEGIN SELECT RAISE(IGNORE); END",
+    "UPDATE rate_limit_config SET salt=42",
+])
+def test_readiness_rejects_incomplete_storage(monkeypatch, tmp_path, damage):
+    import server.app as module
+
+    monkeypatch.setattr(module, "DB_PATH", tmp_path / "probe.sqlite3")
+    module.migrate()
+    with module.db() as connection:
+        connection.execute(damage)
+
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database not ready"}
+    assert client.get("/healthz").status_code == 200
+
+
+def test_readiness_bounds_writer_wait_and_rolls_back(monkeypatch, tmp_path):
+    import server.app as module
+
+    monkeypatch.setattr(module, "DB_PATH", tmp_path / "busy.sqlite3")
+    module.migrate()
+    with module.db() as writer, module.db() as probe:
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            check_database_readiness(probe)
+        assert time.monotonic() - started < 2
+        writer.rollback()
+
+        check_database_readiness(probe)
+        assert not probe.in_transaction
+        assert probe.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+        assert probe.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 0
+        assert probe.execute("SELECT COUNT(*) FROM rate_limit_buckets").fetchone()[0] == 0
+
+
 def test_readiness_requires_writable_database():
     connection = sqlite3.connect(":memory:")
     connection.execute(

@@ -384,6 +384,15 @@ def migrate():
         purge_expired(c)
 
 
+def rate_limit_salt(connection: sqlite3.Connection) -> bytes:
+    row = connection.execute(
+        "SELECT salt FROM rate_limit_config WHERE id=1"
+    ).fetchone()
+    if row is None or not isinstance(row[0], bytes) or len(row[0]) != 32:
+        raise sqlite3.DatabaseError("Rate-limit configuration is unavailable")
+    return row[0]
+
+
 def check_rate_limit(
     connection: sqlite3.Connection,
     client_key: str,
@@ -399,13 +408,8 @@ def check_rate_limit(
     window_start = now - (now % WINDOW_SECONDS)
     retry_after = max(1, window_start + WINDOW_SECONDS - now)
 
-    salt_row = connection.execute(
-        "SELECT salt FROM rate_limit_config WHERE id=1"
-    ).fetchone()
-    if salt_row is None:
-        raise sqlite3.DatabaseError("Rate-limit configuration is unavailable")
     client_hash = hmac.new(
-        salt_row[0],
+        rate_limit_salt(connection),
         client_key.encode("utf-8", errors="replace"),
         hashlib.sha256,
     ).digest()
@@ -466,18 +470,36 @@ def check_database_readiness(connection: sqlite3.Connection) -> None:
     if result is None or result[0] != "ok":
         raise sqlite3.DatabaseError("SQLite quick_check failed")
 
+    # Limit lock waits for probes without changing normal requests on this connection.
+    previous_timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+    connection.execute("PRAGMA busy_timeout=100")
     try:
         connection.execute("BEGIN IMMEDIATE")
-        salt = connection.execute(
-            "SELECT salt FROM rate_limit_config WHERE id=1"
-        ).fetchone()
-        if salt is None or len(salt[0]) != 32:
-            raise sqlite3.DatabaseError("Rate-limit configuration is unavailable")
-        updated = connection.execute(
-            "UPDATE schema_migrations SET applied_at=applied_at WHERE version=2"
-        )
-        if updated.rowcount != 1:
+    finally:
+        connection.execute(f"PRAGMA busy_timeout={previous_timeout}")
+
+    try:
+        rate_limit_salt(connection)
+        versions = connection.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version IN (1, 2)"
+        ).fetchone()[0]
+        if versions != 2:
             raise sqlite3.DatabaseError("Schema migration ledger is unavailable")
+
+        # A valid SQLite file can still lack a table or reject application writes.
+        now = datetime.now(timezone.utc).isoformat()
+        plan = connection.execute(
+            "INSERT INTO plans(share_token,payload,created_at,expires_at) "
+            "VALUES(?,?,?,?)",
+            (secrets.token_urlsafe(24), "{}", now, expiry_for(now)),
+        )
+        bucket = connection.execute(
+            "INSERT INTO rate_limit_buckets(client_hash,window_start,request_count) "
+            "VALUES(?,?,1)",
+            (secrets.token_bytes(32), 0),
+        )
+        if plan.rowcount != 1 or bucket.rowcount != 1:
+            raise sqlite3.DatabaseError("Database rejected probe writes")
     finally:
         if connection.in_transaction:
             connection.rollback()

@@ -28,6 +28,21 @@ denial-of-service shield.
 
 Endpoints: `GET /healthz` for process liveness, `GET /readyz` for SQLite integrity/write readiness, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}` for explicit share deletion. Point load balancer readiness checks at `/readyz`; it runs SQLite's limited-error quick check and a rolled-back write probe. Request bodies are capped at 64 KiB by received byte count, including streamed/chunked requests.
 
+### Readiness during recovery
+
+After a migration or restore, check `GET /readyz` before routing traffic.
+The probe checks both migration records and the rate-limit salt, then tries
+synthetic inserts into `plans` and `rate_limit_buckets` in one transaction.
+It rolls back the transaction so probes consume no quota or saved storage.
+A missing table, incompatible column, rejected insert or busy writer can
+return a generic HTTP 503. Check `/healthz` separately for process liveness.
+
+The probe uses a 100 ms SQLite busy timeout for acquiring the writer lock.
+The integrity scan and disk I/O can take longer. Space out checks, allow
+retries for brief contention and restrict probe traffic at the reverse proxy.
+If failures persist, inspect the database and migration history before
+returning the instance to service.
+
 ## Deployment check
 
 After every host, CDN, proxy, API-origin, or security-policy change, run the
