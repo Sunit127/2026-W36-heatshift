@@ -86,3 +86,26 @@ test('narrow and reduced-motion layouts remain usable', async ({ page }) => {
   expect(sizes.cardAnimation).toBe('none');
   expect(sizes.backgroundAnimation).toBe('none');
 });
+
+test('a redirect cannot forward a team submission or report success', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.HEATSHIFT_API_BASE = location.origin;
+  });
+  const requests = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/') || path === '/unexpected-target') {
+      requests.push([request.method(), path]);
+    }
+  });
+  await page.route('**/api/v1/plans', (route) => route.fulfill({
+    status: 307, headers: { Location: '/unexpected-target' },
+  }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load sample' }).click();
+  await page.locator('#share-plan').press('Enter');
+  await expect(page.locator('#save-status')).toContainText('may exist');
+  await expect(page.locator('#share-plan')).toBeEnabled();
+  expect(requests).toEqual([['POST', '/api/v1/plans']]);
+});

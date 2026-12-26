@@ -5,12 +5,22 @@ function plansEndpoint(apiBase) {
   return `${apiBase.replace(/\/$/, '')}/api/v1/plans`;
 }
 
-async function fetchWithTimeout(input, init = {}, fetchImpl = globalThis.fetch) {
+async function fetchWithTimeout(input, init, fetchImpl) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
 
   try {
-    return await fetchImpl(input, { ...init, signal: controller.signal });
+    // Never replay an opt-in submission or a bearer request at a redirect target.
+    const response = await fetchImpl(input, {
+      ...init,
+      redirect: 'error',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    // Fetch resolves at headers. Keep the deadline through the last body byte.
+    const data = response.ok && init.method !== 'DELETE' ? await response.json() : null;
+    return { status: response.status, ok: response.ok, data };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -61,7 +71,7 @@ export async function createTeamPlan(apiBase, plan, fetchImpl = globalThis.fetch
     throw new Error('Server rejected the plan');
   }
 
-  const data = await response.json();
+  const { data } = response;
   const expiresAt = Date.parse(data?.expiresAt);
   if (
     typeof data?.shareToken !== 'string'
@@ -79,7 +89,7 @@ export async function createTeamPlan(apiBase, plan, fetchImpl = globalThis.fetch
 export async function getTeamPlan(apiBase, token, fetchImpl = globalThis.fetch) {
   const response = await fetchWithTimeout(
     teamPlanUrl(apiBase, token),
-    {},
+    { method: 'GET' },
     fetchImpl,
   );
   if (response.status === 404) {
@@ -88,7 +98,7 @@ export async function getTeamPlan(apiBase, token, fetchImpl = globalThis.fetch) 
   if (!response.ok) {
     throw new Error('Could not retrieve the team plan');
   }
-  return response.json();
+  return response.data;
 }
 
 export async function deleteTeamPlan(apiBase, token, fetchImpl = globalThis.fetch) {

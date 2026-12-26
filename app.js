@@ -306,7 +306,7 @@ async function sharePlan() {
     showTeamShare(await createTeamPlan(API_BASE, currentPlan));
     $('#save-status').textContent = 'Shared with team; copy or delete the capability below';
   } catch (error) {
-    $('#save-status').textContent = 'Could not share; plan remains on this device';
+    $('#save-status').textContent = 'Team save unconfirmed. A team copy may exist even without a link.';
   } finally {
     button.disabled = false;
   }

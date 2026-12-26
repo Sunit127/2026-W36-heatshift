@@ -530,3 +530,27 @@ def test_idle_retention_cleanup_removes_expired_shares(monkeypatch):
             time.sleep(0.01)
 
     assert remaining is None
+
+
+def test_existing_plans_gain_indexed_expiry_cleanup(monkeypatch, tmp_path):
+    import server.app as module
+
+    monkeypatch.setattr(module, "DB_PATH", tmp_path / "upgrade.sqlite3")
+    module.migrate()
+    with module.db() as connection:
+        connection.execute("DROP INDEX IF EXISTS plans_expiry_idx")
+        connection.executemany(
+            "INSERT INTO plans VALUES(?, '{}', '2026-01-01', ?)",
+            [("expired", "2000-01-01"), ("live", "2099-01-01")],
+        )
+
+    module.migrate()
+    module.migrate()
+    with module.db() as connection:
+        assert [row[0] for row in connection.execute("SELECT share_token FROM plans")] == ["live"]
+        queries = []
+        connection.set_trace_callback(queries.append)
+        module.purge_expired(connection)
+        delete = next(sql for sql in queries if sql.startswith("DELETE FROM plans"))
+        steps = connection.execute("EXPLAIN QUERY PLAN " + delete)
+        assert any("SEARCH plans USING INDEX plans_expiry_idx" in row[3] for row in steps)

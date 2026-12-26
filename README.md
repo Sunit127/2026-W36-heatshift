@@ -131,6 +131,12 @@ Validate the planning model with occupational-hygiene experts in each intended j
 
 ## Optional team-sharing backend
 
+Configure the final API origin directly. Team requests omit cookies, bypass the
+HTTP cache and stop at redirects. A ten-second deadline covers the request
+and JSON download. A lost response can leave a saved copy without a usable
+deletion link. Retrying can create a second copy. The first copy will remain
+subject to the server's retention policy.
+
 The default client remains offline-first. When a team explicitly opts in, the FastAPI service in `server/` stores a validated plan snapshot in SQLite and returns an opaque share token. It never changes the planning tier or presents medical/regulatory advice.
 
 ```bash

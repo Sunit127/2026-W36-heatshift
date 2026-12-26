@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'heatshift-';
-const CACHE = `${CACHE_PREFIX}v11`;
+const CACHE = `${CACHE_PREFIX}v12`;
 const ASSETS = [
   './',
   './index.html',

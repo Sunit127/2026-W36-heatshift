@@ -28,6 +28,13 @@ denial-of-service shield.
 
 Endpoints: `GET /healthz` for process liveness, `GET /readyz` for SQLite integrity/write readiness, `POST /api/v1/plans`, `GET /api/v1/plans/{share_token}`, and `DELETE /api/v1/plans/{share_token}` for explicit share deletion. Point load balancer readiness checks at `/readyz`; it runs SQLite's limited-error quick check and a rolled-back write probe. Request bodies are capped at 64 KiB by received byte count, including streamed/chunked requests.
 
+On startup the service creates an expiry index if missing, including after
+restoring an older backup. Allow extra disk space and startup time for the
+first build. Cleanup uses an indexed time range. Large expiry batches still
+take the SQLite writer lock, and the readiness integrity scan still reads
+the database. Send team requests straight to the final API origin because
+the client rejects redirects and omits cookies.
+
 ### Readiness during recovery
 
 After a migration or restore, check `GET /readyz` before routing traffic.

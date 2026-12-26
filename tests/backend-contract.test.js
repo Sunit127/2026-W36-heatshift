@@ -40,6 +40,9 @@ test('team API sends only source observations and validates capabilities', async
   assert.equal(JSON.parse(request.init.body).summary, undefined);
   assert.equal(capability.token, 'valid_team_share_token_1234');
   assert.ok(request.init.signal instanceof AbortSignal);
+  assert.equal(request.init.redirect, 'error');
+  assert.equal(request.init.credentials, 'omit');
+  assert.equal(request.init.cache, 'no-store');
 });
 
 test('team API rejects already-expired capabilities', async () => {
@@ -98,4 +101,32 @@ test('validation focus respects reduced-motion preferences', () => {
     app,
     /behavior: prefersReducedMotion\.matches \? ['"]auto['"] : ['"]smooth['"]/,
   );
+});
+
+test('team requests keep the deadline active while reading JSON', async (t) => {
+  let deadline;
+  const timer = {};
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    assert.equal(delay, 10_000);
+    deadline = callback;
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (handle) => {
+    if (handle === timer) deadline = undefined;
+  });
+
+  const stalled = async (_, { signal }) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      assert.ok(deadline, 'deadline cleared before reading the body');
+      deadline();
+      signal.throwIfAborted();
+    },
+  });
+  const api = 'https://example.test';
+  await assert.rejects(createTeamPlan(api, {}, stalled), { name: 'AbortError' });
+  assert.equal(deadline, undefined);
+  await assert.rejects(getTeamPlan(api, 'valid_team_share_token_1234', stalled), { name: 'AbortError' });
+  assert.equal(deadline, undefined);
 });

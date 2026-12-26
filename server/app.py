@@ -344,6 +344,8 @@ def migrate():
         if "expires_at" not in columns:
             c.execute("ALTER TABLE plans ADD COLUMN expires_at TEXT")
 
+        # Rebuild on upgrade or restore before backfill and request-time cleanup.
+        c.execute("CREATE INDEX IF NOT EXISTS plans_expiry_idx ON plans(expires_at)")
         legacy_rows = c.execute(
             "SELECT share_token,created_at FROM plans WHERE expires_at IS NULL"
         ).fetchall()
