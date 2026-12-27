@@ -96,18 +96,31 @@ function normalizeSavedPlan(value) {
     return null;
   }
 }
-export function safeParsePlans(raw) {
+export const HISTORY_LIMIT = 25;
+
+export function safeParsePlans(raw, { strict = false } = {}) {
+  let value;
   try {
-    const value = JSON.parse(raw);
-    const candidates = Array.isArray(value)
-      ? value
-      : value && Array.isArray(value.plans)
-        ? value.plans
-        : null;
-    return Array.isArray(candidates) ? candidates.slice(0, 25).map(normalizeSavedPlan).filter(Boolean) : [];
+    value = JSON.parse(raw);
   } catch {
+    if (strict) throw new TypeError('Invalid history JSON');
     return [];
   }
+
+  const candidates = Array.isArray(value) ? value : value?.plans;
+  if (!Array.isArray(candidates)) {
+    if (strict) throw new TypeError('Expected a list of plans');
+    return [];
+  }
+  if (strict && candidates.length > HISTORY_LIMIT) {
+    throw new RangeError('History limit is 25 plans. Choose a smaller file.');
+  }
+
+  const items = candidates.slice(0, HISTORY_LIMIT).map(normalizeSavedPlan).filter(Boolean);
+  if (strict && items.length !== candidates.length) {
+    throw new TypeError('Invalid saved plan');
+  }
+  return items;
 }
 
 export const MAX_IMPORT_BYTES = 1024 * 1024;

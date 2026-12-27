@@ -67,3 +67,7 @@ test('imports are byte-limited before file contents are read', () => {
   assert.throws(() => assertImportFileSize(MAX_IMPORT_BYTES + 1), /1 MiB/);
   assert.throws(() => assertImportFileSize(-1), /1 MiB/);
 });
+
+test('strict import rejects oversized lists before truncation', () => {
+  assert.throws(() => safeParsePlans(JSON.stringify(Array(26).fill(null)), { strict: true }), RangeError);
+});

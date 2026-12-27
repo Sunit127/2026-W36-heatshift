@@ -1,4 +1,5 @@
 import {
+  HISTORY_LIMIT,
   assertImportFileSize,
   buildPlan,
   nextQuarterHour,
@@ -152,25 +153,46 @@ function renderPlan(plan) {
   );
 }
 
+function showStatus(message) {
+  $('#save-status').textContent = message;
+}
+
 function loadPlans() {
   try {
-    return safeParsePlans(localStorage.getItem(STORAGE_KEY) || '[]');
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return { raw, items: safeParsePlans(raw ?? '[]', { strict: true }) };
   } catch {
-    $('#save-status').textContent = 'Saved data unavailable';
-    return [];
+    showStatus('Cannot read saved plans. Check browser storage.');
+    return null;
   }
 }
 
-function persistPlans(items) {
+function persistPlans(items, message) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-    $('#save-status').textContent = 'Saved on this device';
-    renderSavedPlans();
-    return true;
   } catch {
-    $('#save-status').textContent = 'Could not save: browser storage is unavailable';
-    return false;
+    showStatus('Could not save: check browser storage and free space.');
+    return;
   }
+  renderSavedPlans();
+  showStatus(message);
+}
+
+function addToHistory(additions, message) {
+  const history = loadPlans();
+  if (!history) return;
+  if (history.items.length + additions.length > HISTORY_LIMIT) {
+    showStatus('History limit is 25 plans. Export and remove some before adding more.');
+    return;
+  }
+
+  const ids = new Set(history.items.map((item) => item.id).filter(Boolean));
+  const entries = additions.map((item) => {
+    const id = item.id && !ids.has(item.id) ? item.id : crypto.randomUUID();
+    ids.add(id);
+    return { ...item, id };
+  });
+  persistPlans([...entries, ...history.items], message);
 }
 
 function initTiltForElement(element) {
@@ -233,8 +255,14 @@ function initTiltScenes(root = document) {
 }
 
 function renderSavedPlans() {
-  const plans = loadPlans();
+  const history = loadPlans();
+  const plans = history?.items;
   const wrapper = $('#saved-plans');
+
+  if (!plans) {
+    wrapper.textContent = 'Saved plans unavailable. Check browser storage before making changes.';
+    return;
+  }
 
   if (!plans.length) {
     wrapper.innerHTML = '<div class="saved-empty">No saved plans yet. Build one above, then save it for the next briefing.</div>';
@@ -266,9 +294,16 @@ function renderSavedPlans() {
       remove.className = 'text-button danger';
       remove.textContent = 'Delete';
       remove.onclick = () => {
-        const next = loadPlans();
-        next.splice(index, 1);
-        persistPlans(next);
+        const latest = loadPlans();
+        if (!latest) return;
+        // An index is meaningful only for the list the user actually saw.
+        if (latest.raw !== history.raw) {
+          renderSavedPlans();
+          showStatus('History changed. Review the refreshed list before deleting.');
+          return;
+        }
+        latest.items.splice(index, 1);
+        persistPlans(latest.items, 'Deleted from this device');
       };
 
       card.append(title, summary, open, remove);
@@ -362,9 +397,7 @@ function wireUpActions() {
       return;
     }
 
-    const items = loadPlans();
-    items.unshift({ ...currentPlan, id: crypto.randomUUID() });
-    persistPlans(items.slice(0, 25));
+    addToHistory([currentPlan], 'Saved on this device');
   };
 
   $('#print-plan').onclick = () => window.print();
@@ -406,8 +439,10 @@ function wireUpActions() {
   };
 
   $('#export-data').onclick = () => {
+    const history = loadPlans();
+    if (!history) return;
     const blob = new Blob(
-      [JSON.stringify({ exportedAt: new Date().toISOString(), plans: loadPlans() }, null, 2)],
+      [JSON.stringify({ exportedAt: new Date().toISOString(), plans: history.items }, null, 2)],
       { type: 'application/json' },
     );
     const anchor = document.createElement('a');
@@ -423,21 +458,14 @@ function wireUpActions() {
     if (!file) return;
     try {
       assertImportFileSize(file.size);
-      const imported = safeParsePlans(await file.text());
+      const imported = safeParsePlans(await file.text(), { strict: true });
       if (!imported.length) throw new Error('no valid plans');
-      const existing = loadPlans();
-      const ids = new Set(existing.map((plan) => plan.id).filter(Boolean));
-      const additions = imported.map((plan) => {
-        const id = plan.id && !ids.has(plan.id) ? plan.id : crypto.randomUUID();
-        ids.add(id);
-        return { ...plan, id };
-      });
-      persistPlans([...additions, ...existing].slice(0, 25));
-      $('#save-status').textContent = 'Imported ' + additions.length + ' plan' + (additions.length === 1 ? '' : 's');
+      const suffix = imported.length === 1 ? '' : 's';
+      addToHistory(imported, 'Imported ' + imported.length + ' plan' + suffix);
     } catch (error) {
-      $('#save-status').textContent = error instanceof RangeError
+      showStatus(error instanceof RangeError
         ? error.message
-        : 'Import failed: choose a HeatShift JSON export';
+        : 'Import failed: choose a HeatShift JSON export');
     } finally {
       event.target.value = '';
     }
@@ -445,8 +473,14 @@ function wireUpActions() {
 
   $('#clear-data').onclick = () => {
     if (confirm('Delete every HeatShift plan stored in this browser?')) {
-      localStorage.removeItem(STORAGE_KEY);
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        showStatus('Could not clear browser storage.');
+        return;
+      }
       renderSavedPlans();
+      showStatus('Cleared saved plans');
     }
   };
 }

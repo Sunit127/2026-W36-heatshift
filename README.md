@@ -97,14 +97,20 @@ curl -sSI https://heatshift.example/ | grep -Ei \
   'content-security-policy|strict-transport-security|x-content-type-options'
 ```
 
+## Local history recovery
+
+This browser holds up to 25 plans. When the list is full, export your history and remove entries before saving more. Both manual saves and imports preserve existing records at capacity. Import a JSON export of up to 1 MiB. All entries must validate and fit together. A failed import leaves the stored list intact. Importing a duplicate creates a separate copy.
+
+If a delete button refers to an older list, the app refreshes the saved cards and asks you to review them. Simultaneous writes across tabs can still race because localStorage has no transaction spanning a read and a write. If history is unreadable, preserve a copy before clearing it. Clear removes all local entries. You can then import a valid backup.
+
 ## Validation, errors, and accessibility
 
-Inputs have explicit bounds and helpful errors. Results are announced through a live region, forms and controls have labels, keyboard focus is visible, colors are not the sole tier indicator, and layouts adapt down to small screens. Saved-data parsing fails closed to an empty list, and JSON imports are rejected before reading when they exceed 1 MiB.
+Inputs have explicit bounds and helpful errors. Results are announced through a live region, forms and controls have labels, keyboard focus is visible, colors are not the sole tier indicator, and layouts adapt down to small screens. Unreadable history blocks new writes, and JSON imports are rejected before reading when they exceed 1 MiB.
 
 ## Privacy and security
 
-- All plan data stays in this browser unless the user explicitly exports it.
-- No account, cookies, remote database, analytics, or location access.
+- All plan data stays in this browser unless the user explicitly exports or shares it.
+- Local mode requires no account, cookies, remote database, analytics, or location access.
 - Exported JSON may reveal shift names and times; users should store it appropriately.
 - Text is rendered with DOM `textContent`; user input is not injected as HTML.
 - The service worker only caches same-app static files.
