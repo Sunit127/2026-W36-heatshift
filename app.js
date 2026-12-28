@@ -157,14 +157,62 @@ function showStatus(message) {
   $('#save-status').textContent = message;
 }
 
+// null means an empty store. undefined means storage access failed.
+let displayedRaw;
+
 function loadPlans() {
+  let raw;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
     return { raw, items: safeParsePlans(raw ?? '[]', { strict: true }) };
   } catch {
     showStatus('Cannot read saved plans. Check browser storage.');
-    return null;
+    // Keep the snapshot so a confirmed clear can recover malformed JSON.
+    return { raw, items: null };
   }
+}
+
+async function withHistoryLock(change) {
+  try {
+    if (navigator.locks) {
+      const options = typeof globalThis.AbortSignal?.timeout === 'function'
+        ? { signal: AbortSignal.timeout(5000) }
+        : {};
+      await navigator.locks.request(STORAGE_KEY, options, change);
+    } else {
+      change();
+    }
+  } catch {
+    showStatus('Could not update history. Check browser storage and try again.');
+  }
+}
+
+function deleteFromHistory(expectedRaw, index) {
+  return withHistoryLock(() => {
+    const latest = loadPlans();
+    if (latest.raw === undefined) return;
+    if (latest.raw !== expectedRaw) {
+      renderSavedPlans();
+      showStatus('History changed. Review the refreshed list before deleting.');
+      return;
+    }
+
+    if (index !== undefined) {
+      if (!latest.items) return;
+      latest.items.splice(index, 1);
+      persistPlans(latest.items, 'Deleted from this device');
+      return;
+    }
+
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      showStatus('Could not clear browser storage.');
+      return;
+    }
+    renderSavedPlans();
+    showStatus('Cleared saved plans');
+  });
 }
 
 function persistPlans(items, message) {
@@ -179,20 +227,22 @@ function persistPlans(items, message) {
 }
 
 function addToHistory(additions, message) {
-  const history = loadPlans();
-  if (!history) return;
-  if (history.items.length + additions.length > HISTORY_LIMIT) {
-    showStatus('History limit is 25 plans. Export and remove some before adding more.');
-    return;
-  }
+  return withHistoryLock(() => {
+    const history = loadPlans();
+    if (!history.items) return;
+    if (history.items.length + additions.length > HISTORY_LIMIT) {
+      showStatus('History limit is 25 plans. Export and remove some before adding more.');
+      return;
+    }
 
-  const ids = new Set(history.items.map((item) => item.id).filter(Boolean));
-  const entries = additions.map((item) => {
-    const id = item.id && !ids.has(item.id) ? item.id : crypto.randomUUID();
-    ids.add(id);
-    return { ...item, id };
+    const ids = new Set(history.items.map((item) => item.id).filter(Boolean));
+    const entries = additions.map((item) => {
+      const id = item.id && !ids.has(item.id) ? item.id : crypto.randomUUID();
+      ids.add(id);
+      return { ...item, id };
+    });
+    persistPlans([...entries, ...history.items], message);
   });
-  persistPlans([...entries, ...history.items], message);
 }
 
 function initTiltForElement(element) {
@@ -256,7 +306,8 @@ function initTiltScenes(root = document) {
 
 function renderSavedPlans() {
   const history = loadPlans();
-  const plans = history?.items;
+  displayedRaw = history.raw;
+  const plans = history.items;
   const wrapper = $('#saved-plans');
 
   if (!plans) {
@@ -293,18 +344,7 @@ function renderSavedPlans() {
       const remove = document.createElement('button');
       remove.className = 'text-button danger';
       remove.textContent = 'Delete';
-      remove.onclick = () => {
-        const latest = loadPlans();
-        if (!latest) return;
-        // An index is meaningful only for the list the user actually saw.
-        if (latest.raw !== history.raw) {
-          renderSavedPlans();
-          showStatus('History changed. Review the refreshed list before deleting.');
-          return;
-        }
-        latest.items.splice(index, 1);
-        persistPlans(latest.items, 'Deleted from this device');
-      };
+      remove.onclick = () => deleteFromHistory(history.raw, index);
 
       card.append(title, summary, open, remove);
       initTiltForElement(card);
@@ -397,7 +437,7 @@ function wireUpActions() {
       return;
     }
 
-    addToHistory([currentPlan], 'Saved on this device');
+    return addToHistory([currentPlan], 'Saved on this device');
   };
 
   $('#print-plan').onclick = () => window.print();
@@ -440,7 +480,7 @@ function wireUpActions() {
 
   $('#export-data').onclick = () => {
     const history = loadPlans();
-    if (!history) return;
+    if (!history.items) return;
     const blob = new Blob(
       [JSON.stringify({ exportedAt: new Date().toISOString(), plans: history.items }, null, 2)],
       { type: 'application/json' },
@@ -461,7 +501,7 @@ function wireUpActions() {
       const imported = safeParsePlans(await file.text(), { strict: true });
       if (!imported.length) throw new Error('no valid plans');
       const suffix = imported.length === 1 ? '' : 's';
-      addToHistory(imported, 'Imported ' + imported.length + ' plan' + suffix);
+      await addToHistory(imported, 'Imported ' + imported.length + ' plan' + suffix);
     } catch (error) {
       showStatus(error instanceof RangeError
         ? error.message
@@ -472,15 +512,9 @@ function wireUpActions() {
   });
 
   $('#clear-data').onclick = () => {
+    const snapshot = displayedRaw;
     if (confirm('Delete every HeatShift plan stored in this browser?')) {
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        showStatus('Could not clear browser storage.');
-        return;
-      }
-      renderSavedPlans();
-      showStatus('Cleared saved plans');
+      return deleteFromHistory(snapshot);
     }
   };
 }
