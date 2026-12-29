@@ -221,7 +221,16 @@ def check_client_config(response: ProbeResponse, api_url: str) -> None:
         source = response.body.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise DeploymentCheckError("Client configuration is not UTF-8") from exc
-    match = re.search(r"\bapiBase\s*:\s*(['\"])(.*?)\1", source)
+    # Accept the shipped fallback or a direct assignment. Never execute remote JS.
+    assignment = "\n".join(
+        line for line in source.splitlines() if not line.lstrip().startswith("//")
+    ).strip()
+    match = re.fullmatch(
+        r"""globalThis\.HEATSHIFT_API_BASE\s*=\s*"""
+        r"""(?:globalThis\.HEATSHIFT_API_BASE\s*\|\|\s*)?"""
+        r"""(['"])([^'"\s]*)\1\s*;?""",
+        assignment,
+    )
     configured = match.group(2).rstrip("/") if match else ""
     if configured != api_url:
         raise DeploymentCheckError(
@@ -262,7 +271,7 @@ def audit_deployment(
     preflight_headers = {
         "Origin": static_origin,
         "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "Content-Type",
+        "Access-Control-Request-Headers": "Content-Type, Idempotency-Key",
     }
     preflight = requester(api_url + "/api/v1/plans", "OPTIONS", preflight_headers)
     require_status(preflight, {200, 204}, "API CORS preflight")
@@ -279,7 +288,7 @@ def audit_deployment(
     )
     require_tokens(
         preflight.headers.get("access-control-allow-headers", ""),
-        {"content-type"},
+        {"content-type", "idempotency-key"},
         "API CORS headers",
     )
 

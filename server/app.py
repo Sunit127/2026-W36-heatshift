@@ -383,6 +383,13 @@ def migrate():
                 "INSERT INTO schema_migrations(version,applied_at) VALUES(2, ?)",
                 (datetime.now(timezone.utc).isoformat(),),
             )
+        if "retry_hash" not in columns:
+            c.execute("ALTER TABLE plans ADD COLUMN retry_hash BLOB")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS plans_retry_idx ON plans(retry_hash)")
+        c.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3, ?)",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
         purge_expired(c)
 
 
@@ -483,17 +490,17 @@ def check_database_readiness(connection: sqlite3.Connection) -> None:
     try:
         rate_limit_salt(connection)
         versions = connection.execute(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version IN (1, 2)"
+            "SELECT COUNT(*) FROM schema_migrations WHERE version IN (1, 2, 3)"
         ).fetchone()[0]
-        if versions != 2:
+        if versions != 3:
             raise sqlite3.DatabaseError("Schema migration ledger is unavailable")
 
         # A valid SQLite file can still lack a table or reject application writes.
         now = datetime.now(timezone.utc).isoformat()
         plan = connection.execute(
-            "INSERT INTO plans(share_token,payload,created_at,expires_at) "
-            "VALUES(?,?,?,?)",
-            (secrets.token_urlsafe(24), "{}", now, expiry_for(now)),
+            "INSERT INTO plans(share_token,payload,created_at,expires_at,retry_hash) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(retry_hash) DO NOTHING",
+            (secrets.token_urlsafe(24), "{}", now, expiry_for(now), secrets.token_bytes(32)),
         )
         bucket = connection.execute(
             "INSERT INTO rate_limit_buckets(client_hash,window_start,request_count) "
@@ -546,7 +553,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=origins,
         allow_methods=["GET", "POST", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Idempotency-Key"],
         max_age=600,
     )
 
@@ -639,19 +646,35 @@ def create_app(
         return {"status": "ready"}
 
     @app.post("/api/v1/plans", status_code=201)
-    def create_plan(plan: Plan):
-        # Explicitly store normalized payload to keep DB rows consistent.
-        token = secrets.token_urlsafe(24)
-        created_at = datetime.now(timezone.utc).isoformat()
-        expires_at = expiry_for(created_at)
+    def create_plan(plan: Plan, request: Request):
+        keys = request.headers.getlist("idempotency-key")
+        if keys and (len(keys) != 1 or not re.fullmatch(r"[0-9a-f]{64}", keys[0])):
+            raise HTTPException(400, "Invalid retry key")
+        retry_hash = hashlib.sha256(keys[0].encode("ascii")).digest() if keys else None
         payload = plan.model_dump_json(exclude_none=True)
+
+        # Cleanup, insert and replay run under one SQLite write lock across workers.
         with db() as c:
+            c.execute("BEGIN IMMEDIATE")
             purge_expired(c)
-            c.execute(
-                "INSERT INTO plans(share_token,payload,created_at,expires_at) "
-                "VALUES(?,?,?,?)",
-                (token, payload, created_at, expires_at),
+            token = secrets.token_urlsafe(24)
+            created_at = datetime.now(timezone.utc).isoformat()
+            expires_at = expiry_for(created_at)
+            inserted = c.execute(
+                "INSERT INTO plans(share_token,payload,created_at,expires_at,retry_hash) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(retry_hash) DO NOTHING",
+                (token, payload, created_at, expires_at, retry_hash),
             )
+            if inserted.rowcount != 1:
+                previous = c.execute(
+                    "SELECT share_token,payload,created_at,expires_at FROM plans "
+                    "WHERE retry_hash=?", (retry_hash,),
+                ).fetchone()
+                if previous is None or previous["payload"] != payload:
+                    raise HTTPException(409, "Retry key conflict")
+                token = previous["share_token"]
+                created_at = previous["created_at"]
+                expires_at = previous["expires_at"]
         return {
             "shareToken": token,
             "createdAt": created_at,

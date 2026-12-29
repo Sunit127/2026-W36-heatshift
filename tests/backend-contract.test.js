@@ -130,3 +130,24 @@ test('team requests keep the deadline active while reading JSON', async (t) => {
   await assert.rejects(getTeamPlan(api, 'valid_team_share_token_1234', stalled), { name: 'AbortError' });
   assert.equal(deadline, undefined);
 });
+
+test('pending retry keys stay scoped to one result, payload and endpoint', async () => {
+  const keys = [];
+  const lost = async (_, init) => {
+    keys.push(init.headers['Idempotency-Key']);
+    throw new Error('offline');
+  };
+  const source = { shiftName: 'First' };
+  const fail = (input, base = 'https://api.example') =>
+    assert.rejects(createTeamPlan(base, input, lost), /offline/);
+
+  await fail(source);
+  await fail(source);
+  await fail({ ...source });
+  source.shiftName = 'Second';
+  await fail(source);
+  await fail(source, 'https://other.example');
+  assert.match(keys[0], /^[0-9a-f]{64}$/);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(new Set(keys).size, 4);
+});

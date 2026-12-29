@@ -141,9 +141,12 @@ Validate the planning model with occupational-hygiene experts in each intended j
 
 Configure the final API origin directly. Team requests omit cookies, bypass the
 HTTP cache and stop at redirects. A ten-second deadline covers the request
-and JSON download. A lost response can leave a saved copy without a usable
-deletion link. Retrying can create a second copy. The first copy will remain
-subject to the server's retention policy.
+and JSON download. If the save is unconfirmed, press the same team button
+again on the displayed plan before reloading. The upgraded API returns the original
+link and expiry if the copy still exists. The app never retries automatically.
+Reloading, generating another result, deleting the copy or letting it expire
+starts a new save on the next submission. An inaccessible copy can persist
+until retention cleanup.
 
 The default client remains offline-first. When a team explicitly opts in, the FastAPI service in `server/` stores a validated plan snapshot in SQLite and returns an opaque share token. It never changes the planning tier or presents medical/regulatory advice.
 

@@ -58,6 +58,7 @@ def test_health_and_headers():
 
 @pytest.mark.parametrize("damage", [
     "DROP TABLE plans",
+    "DROP INDEX plans_retry_idx",
     "DROP TABLE rate_limit_buckets",
     "ALTER TABLE plans RENAME COLUMN payload TO obsolete",
     "DELETE FROM schema_migrations WHERE version=1",
@@ -168,6 +169,40 @@ def test_create_and_fetch():
 
     # Avoid accidental medical/regulatory claims in response data.
     assert "medical" not in fetched.text.lower()
+
+
+def test_concurrent_retries_are_bound_to_one_live_plan(monkeypatch, tmp_path):
+    import server.app as module
+
+    monkeypatch.setattr(module, "DB_PATH", tmp_path / "retries.sqlite3")
+    module.migrate()
+    key = os.urandom(32).hex()
+    headers = {"Idempotency-Key": key}
+    endpoint = "/api/v1/plans"
+
+    async def submit():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as api:
+            return await asyncio.gather(*(
+                api.post(endpoint, json=BASE_PLAN, headers=headers) for _ in range(4)
+            ))
+
+    responses = asyncio.run(submit())
+    original = responses[0].json()
+    assert all(r.status_code == 201 and r.json() == original for r in responses)
+    with module.db() as connection:
+        assert [row[0] for row in connection.execute("SELECT length(retry_hash) FROM plans")] == [32]
+
+    changed = client.post(endpoint, json={**BASE_PLAN, "humidity": 50}, headers=headers)
+    assert changed.status_code == 409
+    assert original["shareToken"] not in changed.text
+    invalid = client.post(endpoint, json=BASE_PLAN, headers={"Idempotency-Key": "short"})
+    assert invalid.status_code == 400
+    assert client.delete(f"{endpoint}/{original['shareToken']}").status_code == 204
+    fresh = client.post(endpoint, json=BASE_PLAN, headers=headers).json()
+    assert fresh["shareToken"] != original["shareToken"]
+    with module.db() as connection:
+        connection.execute("UPDATE plans SET expires_at='2000-01-01'")
+    assert client.post(endpoint, json=BASE_PLAN, headers=headers).json()["shareToken"] != fresh["shareToken"]
 
 
 def test_content_type_and_validation_fail_closed():
@@ -283,9 +318,11 @@ def test_health_and_preflight_do_not_consume_rate_limit(monkeypatch):
         headers={
             "Origin": "http://localhost:8080",
             "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type, Idempotency-Key",
         },
     )
     assert preflight.status_code == 200
+    assert "idempotency-key" in preflight.headers["access-control-allow-headers"].lower()
     assert client.get("/healthz").status_code == 200
     assert client.get("/healthz").status_code == 200
     assert client.get("/readyz").status_code == 200
@@ -540,7 +577,7 @@ def test_existing_plans_gain_indexed_expiry_cleanup(monkeypatch, tmp_path):
     with module.db() as connection:
         connection.execute("DROP INDEX IF EXISTS plans_expiry_idx")
         connection.executemany(
-            "INSERT INTO plans VALUES(?, '{}', '2026-01-01', ?)",
+            "INSERT INTO plans(share_token,payload,created_at,expires_at) VALUES(?, '{}', '2026-01-01', ?)",
             [("expired", "2000-01-01"), ("live", "2099-01-01")],
         )
 

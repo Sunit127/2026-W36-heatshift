@@ -94,6 +94,19 @@ def verify_database(path: Path) -> dict[str, int]:
                 if salt is None or len(salt[0]) != 32:
                     raise DatabaseAdminError("Rate-limit configuration is invalid")
 
+            # Older backups gain retry support at startup. For v3, require the
+            # same unique conflict target as the live save path, without writing.
+            if connection.execute("SELECT 1 FROM schema_migrations WHERE version=3").fetchone():
+                connection.execute(
+                    "EXPLAIN INSERT INTO plans(retry_hash) VALUES(NULL) "
+                    "ON CONFLICT(retry_hash) DO NOTHING"
+                )
+                if connection.execute(
+                    "SELECT 1 FROM plans WHERE retry_hash IS NOT NULL AND "
+                    "(typeof(retry_hash) != 'blob' OR length(retry_hash) != 32) LIMIT 1"
+                ).fetchone():
+                    raise DatabaseAdminError("Invalid plan retry digest")
+
             plan_count = 0
             for (payload,) in connection.execute("SELECT payload FROM plans"):
                 plan_count += 1

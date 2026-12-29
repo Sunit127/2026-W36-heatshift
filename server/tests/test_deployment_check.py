@@ -53,12 +53,12 @@ def production_responses() -> dict[tuple[str, str], ProbeResponse]:
         **api_headers,
         "access-control-allow-origin": STATIC,
         "access-control-allow-methods": "GET, POST, DELETE",
-        "access-control-allow-headers": "Content-Type",
+        "access-control-allow-headers": "Content-Type, Idempotency-Key",
     }
     return {
         (STATIC + "/", "GET"): response(b"app", headers=static_headers),
         (STATIC + "/config.js", "GET"): response(
-            f'window.HEATSHIFT_CONFIG = {{ apiBase: "{API}" }};'.encode()
+            f'globalThis.HEATSHIFT_API_BASE = globalThis.HEATSHIFT_API_BASE || "{API}";'.encode()
         ),
         (STATIC + "/sw.js", "GET"): response(
             b"worker",
@@ -113,9 +113,17 @@ def test_audit_rejects_policy_drift_and_wrong_client_configuration():
 
     responses = production_responses()
     responses[(STATIC + "/config.js", "GET")] = response(
-        b'window.HEATSHIFT_CONFIG = { apiBase: "" };'
+        b'globalThis.HEATSHIFT_API_BASE = "";'
     )
     with pytest.raises(DeploymentCheckError, match="Client apiBase"):
+        audit_deployment(STATIC, API, requester=requester_for(responses))
+
+
+def test_audit_rejects_missing_retry_support():
+    responses = production_responses()
+    preflight = responses[(API + "/api/v1/plans", "OPTIONS")]
+    preflight.headers["access-control-allow-headers"] = "Content-Type"
+    with pytest.raises(DeploymentCheckError, match="idempotency-key"):
         audit_deployment(STATIC, API, requester=requester_for(responses))
 
 

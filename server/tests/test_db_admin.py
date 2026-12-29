@@ -101,6 +101,28 @@ def test_backup_and_restore_preserve_verified_data(tmp_path: Path) -> None:
     assert os.stat(safety_copy).st_mode & 0o777 == 0o600
 
 
+def test_verify_requires_retry_storage_after_upgrade(tmp_path: Path) -> None:
+    path = tmp_path / "plans.sqlite"
+    create_database(path, "Sample")
+    with sqlite3.connect(path) as connection:
+        connection.executescript("""
+            INSERT INTO schema_migrations VALUES(3, 'now');
+            ALTER TABLE plans ADD COLUMN retry_hash BLOB;
+            CREATE UNIQUE INDEX plans_retry_idx ON plans(retry_hash);
+            UPDATE plans SET retry_hash = randomblob(32);
+        """)
+    assert verify_database(path) == {"plans": 1}
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE plans SET retry_hash = 42")
+    with pytest.raises(DatabaseAdminError, match="retry digest"):
+        verify_database(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE plans SET retry_hash = NULL")
+        connection.execute("DROP INDEX plans_retry_idx")
+    with pytest.raises(DatabaseAdminError, match="ON CONFLICT"):
+        verify_database(path)
+
+
 def test_backup_refuses_overwrite_and_invalid_schema(tmp_path: Path) -> None:
     database = tmp_path / "heatshift.sqlite3"
     backup = tmp_path / "backup.sqlite3"

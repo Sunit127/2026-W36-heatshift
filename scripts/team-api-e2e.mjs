@@ -63,7 +63,7 @@ child.stderr.on('data', (chunk) => stderr.push(chunk.toString()));
 
 try {
   await waitForHealth(apiBase, child, stderr);
-  const capability = await createTeamPlan(apiBase, {
+  const plan = {
     shiftName: 'Frontend E2E',
     startTime: '12:00',
     duration: 4,
@@ -74,8 +74,18 @@ try {
     ppe: 'standard',
     acclimatized: false,
     summary: 'This derived field must not be uploaded.',
-  });
-  assert.ok(capability.expiresAt);
+  };
+  // Simulate losing the response after SQLite has committed the share.
+  let original;
+  await assert.rejects(createTeamPlan(apiBase, plan, async (url, init) => {
+    const response = await fetch(url, init);
+    assert.equal(response.status, 201);
+    original = await response.json();
+    throw new Error('lost response');
+  }), /lost response/);
+  const capability = await createTeamPlan(apiBase, plan);
+  assert.equal(capability.token, original.shareToken);
+  assert.equal(capability.expiresAt, original.expiresAt);
 
   const retrieved = await getTeamPlan(apiBase, capability.token);
   assert.equal(retrieved.plan.shiftName, 'Frontend E2E');

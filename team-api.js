@@ -34,6 +34,20 @@ export function teamPlanUrl(apiBase, token) {
   return `${plansEndpoint(apiBase)}/${encodeURIComponent(token)}`;
 }
 
+// Keep only an unconfirmed attempt in page memory. A new result, endpoint
+// or projected body starts a separate opt-in save.
+const pendingSaves = new WeakMap();
+
+function retryKey(source, endpoint, body) {
+  const pending = pendingSaves.get(source);
+  if (pending?.endpoint === endpoint && pending.body === body) return pending.key;
+
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  pendingSaves.set(source, { endpoint, body, key });
+  return key;
+}
+
 export async function createTeamPlan(apiBase, plan, fetchImpl = globalThis.fetch) {
   const {
     shiftName,
@@ -57,12 +71,15 @@ export async function createTeamPlan(apiBase, plan, fetchImpl = globalThis.fetch
     ppe,
     acclimatized,
   };
+  const endpoint = plansEndpoint(apiBase);
+  const body = JSON.stringify(payload);
+  const key = retryKey(plan, endpoint, body);
   const response = await fetchWithTimeout(
-    plansEndpoint(apiBase),
+    endpoint,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body,
     },
     fetchImpl,
   );
@@ -83,6 +100,7 @@ export async function createTeamPlan(apiBase, plan, fetchImpl = globalThis.fetch
     throw new Error('Server returned an invalid share capability');
   }
 
+  if (pendingSaves.get(plan)?.key === key) pendingSaves.delete(plan);
   return { token: data.shareToken, expiresAt: data.expiresAt };
 }
 

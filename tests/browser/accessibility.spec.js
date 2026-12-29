@@ -110,3 +110,39 @@ test('a redirect cannot forward a team submission or report success', async ({ p
   await expect(page.locator('#share-plan')).toBeEnabled();
   expect(requests).toEqual([['POST', '/api/v1/plans']]);
 });
+
+test('only an unconfirmed save reuses the retry key', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.HEATSHIFT_API_BASE = location.origin;
+  });
+  const keys = [];
+  const token = 'browser_test_token_1234567890';
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  await page.route('**/api/v1/plans', async (route) => {
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length === 1) return route.abort();
+    await route.fulfill({ status: 201, json: { shareToken: token, expiresAt } });
+  });
+  await page.route(`**/api/v1/plans/${token}`, route => route.fulfill({ status: 204 }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load sample' }).click();
+  const save = page.locator('#share-plan');
+  const remove = page.locator('#delete-team-plan');
+  await save.press('Enter');
+  await expect(page.locator('#save-status')).toContainText('Retry this');
+  expect(keys).toHaveLength(1);
+  expect(keys[0]).toMatch(/^[0-9a-f]{64}$/);
+  const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  expect(storage).not.toContain(keys[0]);
+
+  await save.press('Enter');
+  await expect(remove).toBeVisible();
+  expect(keys[1]).toBe(keys[0]);
+  await remove.press('Enter');
+  await expect(remove).toBeHidden();
+  await save.press('Enter');
+  await expect(remove).toBeVisible();
+  expect(keys).toHaveLength(3);
+  expect(keys[2]).not.toBe(keys[0]);
+});
