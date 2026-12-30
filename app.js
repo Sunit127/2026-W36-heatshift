@@ -14,11 +14,40 @@ import {
 const $ = (selector) => document.querySelector(selector);
 const form = $('#shift-form');
 const STORAGE_KEY = 'heatshift-plans-v1';
-const TEAM_SHARE_KEY = 'heatshift-active-team-share-v1';
-const API_BASE = globalThis.HEATSHIFT_API_BASE || '';
+
+function teamOrigin(value) {
+  if (typeof value !== 'string' || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return '';
+  try {
+    const url = new URL(value);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return url.protocol === 'https:' || local ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+const API_BASE = teamOrigin(globalThis.HEATSHIFT_API_BASE);
+const TEAM_SHARE_KEY = `heatshift-active-team-share-v2:${API_BASE}`;
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let currentPlan = null;
 let teamShare = null;
+let expiryTimer;
+
+function hasActiveTeamLink() {
+  if (teamShare && Date.parse(teamShare.expiresAt) <= Date.now()) {
+    clearTeamShare();
+  }
+  return Boolean(teamShare);
+}
+
+function scheduleTeamExpiry() {
+  clearTimeout(expiryTimer);
+  if (!hasActiveTeamLink()) return;
+
+  // Retention can exceed the browser's signed 32-bit timer limit.
+  const remaining = Date.parse(teamShare.expiresAt) - Date.now();
+  expiryTimer = setTimeout(scheduleTeamExpiry, Math.min(remaining, 2_147_483_647));
+}
 
 function showTeamShare(share) {
   teamShare = share;
@@ -33,9 +62,11 @@ function showTeamShare(share) {
   } catch {
     // The in-memory capability remains usable when tab storage is unavailable.
   }
+  scheduleTeamExpiry();
 }
 
 function clearTeamShare() {
+  clearTimeout(expiryTimer);
   teamShare = null;
   $('#team-share-token').textContent = '';
   $('#team-share-expiry').textContent = '';
@@ -49,12 +80,10 @@ function clearTeamShare() {
 }
 
 function restoreTeamShare() {
-  if (!API_BASE) {
-    clearTeamShare();
-    return;
-  }
-
   try {
+    // Pre-upgrade links have no issuer. Never attach one to today's API.
+    sessionStorage.removeItem('heatshift-active-team-share-v1');
+    if (!API_BASE) return;
     const share = JSON.parse(sessionStorage.getItem(TEAM_SHARE_KEY) || 'null');
     if (
       share
@@ -363,11 +392,7 @@ async function sharePlan() {
     return;
   }
 
-  if (teamShare && Date.parse(teamShare.expiresAt) <= Date.now()) {
-    clearTeamShare();
-  }
-
-  if (teamShare) {
+  if (hasActiveTeamLink()) {
     $('#save-status').textContent = 'Delete the active team copy before sharing another plan';
     return;
   }
@@ -445,7 +470,7 @@ function wireUpActions() {
   $('#share-plan').onclick = sharePlan;
 
   $('#copy-team-plan-link').onclick = async () => {
-    if (!teamShare) {
+    if (!hasActiveTeamLink()) {
       return;
     }
 
@@ -459,19 +484,23 @@ function wireUpActions() {
   };
 
   $('#delete-team-plan').onclick = async () => {
-    if (!teamShare) {
+    if (!hasActiveTeamLink()) {
       return;
     }
 
+    const deleting = teamShare;
     const button = $('#delete-team-plan');
     button.disabled = true;
     try {
       const status = await deleteTeamPlan(API_BASE, teamShare.token);
+      // Expiry may have freed the controls for another save during the request.
+      if (teamShare !== deleting) return;
       clearTeamShare();
       $('#save-status').textContent = status === 204
         ? 'Team copy deleted'
         : 'Team copy was already absent; local link cleared';
     } catch {
+      if (teamShare !== deleting) return;
       $('#save-status').textContent = 'Could not delete the team copy';
     } finally {
       button.disabled = false;
@@ -561,6 +590,8 @@ function bootstrap() {
   wireUpForm();
   wireUpActions();
   restoreTeamShare();
+  window.addEventListener('pageshow', scheduleTeamExpiry);
+  document.addEventListener('visibilitychange', scheduleTeamExpiry);
   wireUpInstallPrompt();
   registerServiceWorker();
 }
