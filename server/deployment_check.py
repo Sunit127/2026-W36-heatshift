@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import re
 import ssl
@@ -238,6 +240,69 @@ def check_client_config(response: ProbeResponse, api_url: str) -> None:
         )
 
 
+# Mirror scripts/build.mjs in release order. Never follow paths from remote JavaScript.
+SHELL_TYPES = {
+    "index.html": {"text/html"},
+    "config.js": {"text/javascript", "application/javascript"},
+    "styles.css": {"text/css"},
+    "app.js": {"text/javascript", "application/javascript"},
+    "logic.js": {"text/javascript", "application/javascript"},
+    "team-api.js": {"text/javascript", "application/javascript"},
+    "manifest.webmanifest": {"application/manifest+json", "application/json"},
+    "assets/heatshift-bg.svg": {"image/svg+xml"},
+    "assets/icon-192.png": {"image/png"},
+    "assets/icon-512.png": {"image/png"},
+    "": {"text/html"},
+}
+
+
+def check_shell_release(
+    static_url: str,
+    api_url: str,
+    requester: Requester,
+    root: ProbeResponse,
+    config: ProbeResponse,
+    worker: ProbeResponse,
+) -> None:
+    if len(worker.body) > 1_048_576:
+        raise DeploymentCheckError("sw.js exceeds 1 MiB")
+    mime = worker.headers.get("content-type", "").split(";")[0].strip().lower()
+    if mime not in SHELL_TYPES["app.js"]:
+        raise DeploymentCheckError("sw.js must have a JavaScript MIME type")
+    header, _, source = worker.body.partition(b"\n")
+    match = re.fullmatch(rb'self\.SHELL_RELEASE = \{"id":"([a-f0-9]{64})","integrity":(\{.*\})\};', header)
+    if not match or not source:
+        raise DeploymentCheckError("Missing or invalid sw.js release metadata")
+    release_id, manifest = match.groups()
+    if hashlib.sha256(source + manifest).hexdigest().encode() != release_id:
+        raise DeploymentCheckError("sw.js release ID mismatch")
+    try:
+        integrity = json.loads(manifest)
+    except (ValueError, RecursionError) as exc:
+        raise DeploymentCheckError("Invalid sw.js integrity data") from exc
+    if list(integrity) != ["./" + path for path in SHELL_TYPES]:
+        raise DeploymentCheckError("Unexpected sw.js integrity paths")
+
+    known = {"": root, "config.js": config}
+    for path, types in SHELL_TYPES.items():
+        label = path or "/"
+        asset = known.get(path) or requester(static_url + "/" + path, "GET", {})
+        require_status(asset, {200}, label)
+        if path == "index.html":
+            check_static_headers(asset, static_url, api_url)
+        if len(asset.body) > 1_048_576:
+            raise DeploymentCheckError(f"{label} exceeds 1 MiB")
+        mime = asset.headers.get("content-type", "").split(";")[0].strip().lower()
+        if mime not in types:
+            raise DeploymentCheckError(f"{label} has an incompatible MIME type")
+        policy = asset.headers.get("cache-control", "")
+        if re.search(r"\b(private|no-store)\b", policy, re.I) or "*" in asset.headers.get("vary", ""):
+            raise DeploymentCheckError(f"{label} cannot enter the offline cache")
+        digest = base64.b64encode(hashlib.sha256(asset.body).digest()).decode()
+        if integrity["./" + path] != "sha256-" + digest:
+            raise DeploymentCheckError(f"{label} integrity mismatch with sw.js")
+
+
 def audit_deployment(
     static_url: str,
     api_url: str,
@@ -261,6 +326,10 @@ def audit_deployment(
         worker_response.headers.get("cache-control", ""),
         {"no-cache", "no-store", "must-revalidate"},
         "Service worker Cache-Control",
+    )
+
+    check_shell_release(
+        static_url, api_url, requester, static_response, config_response, worker_response
     )
 
     health = requester(api_url + "/healthz", "GET", {})
@@ -305,7 +374,7 @@ def audit_deployment(
     return [
         "static security and cache headers",
         "frontend API configuration",
-        "service-worker revalidation",
+        "service-worker revalidation and offline release integrity",
         "API liveness and SQLite readiness",
         "exact-origin CORS policy",
     ]

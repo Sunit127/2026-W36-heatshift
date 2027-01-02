@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 from dataclasses import replace
 
 import pytest
@@ -55,14 +58,41 @@ def production_responses() -> dict[tuple[str, str], ProbeResponse]:
         "access-control-allow-methods": "GET, POST, DELETE",
         "access-control-allow-headers": "Content-Type, Idempotency-Key",
     }
+    static_headers["content-type"] = "text/html"
+    config = f'globalThis.HEATSHIFT_API_BASE = globalThis.HEATSHIFT_API_BASE || "{API}";'.encode()
+    assets = {
+        "index.html": (b"app", "text/html"),
+        "config.js": (config, "text/javascript"),
+        "styles.css": (b"css", "text/css"),
+        "app.js": (b"app", "text/javascript"),
+        "logic.js": (b"logic", "application/javascript"),
+        "team-api.js": (b"api", "text/javascript"),
+        "manifest.webmanifest": (b"{}", "application/manifest+json"),
+        "assets/heatshift-bg.svg": (b"svg", "image/svg+xml"),
+        "assets/icon-192.png": (b"192", "image/png"),
+        "assets/icon-512.png": (b"512", "image/png"),
+    }
+    integrity = {
+        "./" + path: "sha256-" + base64.b64encode(hashlib.sha256(body).digest()).decode()
+        for path, (body, _) in assets.items()
+    }
+    integrity["./"] = integrity["./index.html"]
+    manifest = json.dumps(integrity, separators=(",", ":")).encode()
+    worker = b"self.skipWaiting();"
+    release_id = hashlib.sha256(worker + manifest).hexdigest()
+    release = json.dumps({"id": release_id, "integrity": integrity}, separators=(",", ":"))
     return {
+        **{
+            (STATIC + "/" + path, "GET"): response(body, headers=static_headers.copy() if path == "index.html" else {"content-type": mime})
+            for path, (body, mime) in assets.items()
+        },
         (STATIC + "/", "GET"): response(b"app", headers=static_headers),
-        (STATIC + "/config.js", "GET"): response(
-            f'globalThis.HEATSHIFT_API_BASE = globalThis.HEATSHIFT_API_BASE || "{API}";'.encode()
-        ),
         (STATIC + "/sw.js", "GET"): response(
-            b"worker",
-            headers={"cache-control": "no-cache, no-store, must-revalidate"},
+            f"self.SHELL_RELEASE = {release};\n".encode() + worker,
+            headers={
+                "cache-control": "no-cache, no-store, must-revalidate",
+                "content-type": "text/javascript; charset=utf-8",
+            },
         ),
         (API + "/healthz", "GET"): response(
             b'{"status":"ok"}', headers=api_headers
@@ -158,3 +188,43 @@ def test_http_override_is_loopback_only():
     ) == "http://127.0.0.1:8080"
     with pytest.raises(DeploymentCheckError, match="must use HTTPS"):
         normalized_base_url("http://heatshift.example", allow_http=True)
+
+
+
+@pytest.mark.parametrize("path", ["logic.js", "", "assets/icon-512.png", "sw.js"])
+def test_mixed_releases_fail_even_with_valid_headers(path):
+    responses = production_responses()
+    key = (STATIC + "/" + path, "GET")
+    responses[key] = replace(responses[key], body=responses[key].body + b"stale")
+    with pytest.raises(DeploymentCheckError, match="integrity|release ID"):
+        audit_deployment(STATIC, API, requester=requester_for(responses))
+
+
+@pytest.mark.parametrize("header,value", [
+    ("content-type", "text/html"),
+    ("cache-control", "public, private"),
+    ("cache-control", "no-store"),
+    ("vary", "*"),
+])
+def test_unusable_shell_files_fail_even_with_matching_bytes(header, value):
+    responses = production_responses()
+    responses[(STATIC + "/styles.css", "GET")].headers[header] = value
+    with pytest.raises(DeploymentCheckError, match="styles.css"):
+        audit_deployment(STATIC, API, requester=requester_for(responses))
+
+
+
+def test_index_alias_must_also_enforce_csp():
+    responses = production_responses()
+    del responses[(STATIC + "/index.html", "GET")].headers["content-security-policy"]
+    with pytest.raises(DeploymentCheckError, match="Static CSP"):
+        audit_deployment(STATIC, API, requester=requester_for(responses))
+
+
+def test_large_static_assets_fail_closed():
+    responses = production_responses()
+    responses[(STATIC + "/app.js", "GET")] = response(
+        b"x" * 1_048_577, headers={"content-type": "text/javascript"}
+    )
+    with pytest.raises(DeploymentCheckError, match="app.js exceeds"):
+        audit_deployment(STATIC, API, requester=requester_for(responses))
